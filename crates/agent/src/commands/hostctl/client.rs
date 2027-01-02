@@ -2,6 +2,7 @@
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use agent_core::hostctl::{HostRequest, RestartMode};
 use agent_core::protocol::ControlToken;
@@ -15,12 +16,19 @@ pub(crate) fn supervisor_token(directory: &Path) -> Result<ControlToken, Hostctl
 
 /// Use the host socket when credentials exist; old hosts without them retain direct status reporting. A human's
 /// status invocation always asks the daemon directly, while a supervisor's status goes through the audited service.
+
+/// The `from` of a host request the client sends for the human or supervisor who runs it.
+const HOST_FROM: &str = "human";
+
+/// How long a host request waits for the service's answer: the service gathers for a second and shows for `systemctl`.
+const HOST_ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 pub(super) fn execute(verb: &HostctlVerb, out: &mut impl Write) -> Option<Result<ExitCode, HostctlError>> {
     let path = match verb {
         HostctlVerb::Status(args) => &args.config,
         HostctlVerb::Notify(args) => &args.config,
         HostctlVerb::Restart(args) => &args.config,
         HostctlVerb::Rebuild(args) => &args.config,
+        HostctlVerb::Host(args) => &args.config,
         HostctlVerb::Serve { .. } => return None,
     };
     let supervisor_directory = std::env::var_os("AGENT_SUPERVISOR_DIR");
@@ -70,6 +78,13 @@ pub(super) fn execute(verb: &HostctlVerb, out: &mut impl Write) -> Option<Result
                 },
                 args.socket.as_deref().unwrap_or_else(|| config.socket()),
                 serve::rebuild::answer_within(config.wait_minutes()),
+            ),
+            HostctlVerb::Host(args) => (
+                HostRequest::Host {
+                    from: HOST_FROM.to_owned(),
+                },
+                args.socket.as_deref().unwrap_or_else(|| config.socket()),
+                HOST_ANSWER_TIMEOUT,
             ),
             HostctlVerb::Serve { .. } => return Ok(None),
         };

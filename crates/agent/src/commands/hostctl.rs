@@ -46,6 +46,20 @@ pub(crate) enum HostctlVerb {
     /// 0 when it is done, 75 when it is refused for now (a dirty clone, the hourly limit, blockers still there, or a
     /// request already running in the service), 1 when it failed.
     Rebuild(RebuildArgs),
+    /// Asks the service for the host report and prints it; exits 0 when done, 75 when refused for now (a host request
+    /// already running in the service), 1 when it failed.
+    Host(HostArgs),
+}
+
+/// The arguments of `agent hostctl host`.
+#[derive(Debug, clap::Args)]
+pub(crate) struct HostArgs {
+    /// The configuration file, `hostctl.toml`, whose socket the service listens on.
+    #[arg(long, value_name = "FILE")]
+    config: PathBuf,
+    /// The socket of the service, instead of the one the configuration names.
+    #[arg(long, value_name = "PATH")]
+    socket: Option<PathBuf>,
 }
 
 /// The arguments of `agent hostctl rebuild`.
@@ -210,6 +224,9 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
                 notify::ANSWER_TIMEOUT,
             ))
         }
+        // The stub of the RED commit: the host service covers the human-only fallback; `agent hostctl host` needs
+        // credentials.
+        HostctlVerb::Host(_) => Ok(ExitCode::FAILURE),
     }
 }
 

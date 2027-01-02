@@ -472,7 +472,8 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
                             HostRequest::Status { from }
                             | HostRequest::Notify { from, .. }
                             | HostRequest::Restart { from, .. }
-                            | HostRequest::Rebuild { from } => {
+                            | HostRequest::Rebuild { from }
+                            | HostRequest::Host { from } => {
                                 *from = name.to_string();
                             }
                         }
@@ -528,6 +529,8 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
             HostRequest::Notify { .. } | HostRequest::Restart { .. } | HostRequest::Rebuild { .. } => {
                 audit::record(&service.agents_home, &service.daemon_socket, name, &request, &reply).await
             }
+            // The stub of the RED commit: the host verb's room audit is written by the GREEN commit.
+            HostRequest::Host { .. } => Ok(()),
         };
         if let Err(error) = result {
             // Host recovery remains available while the daemon and its room are unavailable.
@@ -650,7 +653,7 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
             let asked = match request {
                 HostRequest::Restart { mode, from } => Some((restart::Asked::Restart(*mode), from)),
                 HostRequest::Rebuild { from } => Some((restart::Asked::Rebuild, from)),
-                HostRequest::Status { .. } | HostRequest::Notify { .. } => None,
+                HostRequest::Status { .. } | HostRequest::Notify { .. } | HostRequest::Host { .. } => None,
             };
             if let Some((asked, from)) = asked {
                 restart::notify_human(asked, from, &reply, RestartNotice::Refusal, service).await;
@@ -659,6 +662,11 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
         }
     };
     match request {
+        // The stub of the RED commit: the host report is carried out by the GREEN commit.
+        HostRequest::Host { .. } => Carried::unlogged(HostReply {
+            outcome: HostOutcome::Failed,
+            text: "the host report is not written yet".to_owned(),
+        }),
         HostRequest::Status { .. } => Carried::unlogged(match status::answer(&service.daemon_socket).await {
             status::Answer::Answering(text) | status::Answer::Busy(text) => HostReply {
                 outcome: HostOutcome::Done,
