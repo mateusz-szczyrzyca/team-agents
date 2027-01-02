@@ -1006,10 +1006,7 @@ async fn a_review_without_a_kept_tip_is_told_its_worktree_head() {
 
     let text = rig.request().await;
 
-    assert!(
-        text.contains(&format!("Its head is the commit `{head}`")),
-        "{text}"
-    );
+    assert!(text.contains(&format!("Its head is the commit `{head}`")), "{text}");
 }
 
 #[tokio::test]
