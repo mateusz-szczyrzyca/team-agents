@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use agent_core::decide::restart::RestartBlocker;
 use agent_core::hostctl::{HOUR, HostConfig, NOTIFY_PER_HOUR, RateLimit, RestartMode};
+use agent_core::hostctl::HostOutcome;
 use agent_core::protocol::{Command, Failure, FailureKind, Frame, Reply, Request, RequestId, Response, Versions};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
@@ -20,6 +21,8 @@ use tracing_subscriber::layer::SubscriberExt;
 
 use super::super::{Service, Slot, StatusState, rebuild};
 use super::{restart_in_order, wait_for_blockers};
+use super::restart_units;
+use crate::commands::hostctl::serve::tests::{service_with_wait, spawn_blocking_daemon};
 use crate::fixtures::{at, task};
 
 /// Errors from the in-process fake daemon of this test module.
@@ -367,7 +370,7 @@ async fn a_waiting_restart_fires_when_the_running_run_ends_and_starts_none_in_be
     let listener = UnixListener::bind(&service.daemon_socket)?;
     let fake = Arc::new(Mutex::new(FakeState::new(Mode::chain(Duration::from_secs(25)))));
     let server = tokio::spawn(serve(listener, Arc::clone(&fake)));
-    let result = restart_in_order(RestartMode::Wait, &service, None).await;
+    let result = restart_in_order::<rebuild::MainWatch>(RestartMode::Wait, &service, None, service.restart.wait_deadline()).await;
     stop(server).await?;
     assert!(
         result.is_ok(),
@@ -402,7 +405,7 @@ async fn an_older_daemon_without_drain_is_waited_for_as_before() -> Result<(), T
     let events = Events::default();
     let result = {
         let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
-        wait_for_blockers(&service, None).await
+        wait_for_blockers::<rebuild::MainWatch>(&service, None, service.restart.wait_deadline()).await
     };
     stop(server).await?;
     let waited = result.ok().expect("the wait ends when the blocker clears");
@@ -434,7 +437,7 @@ async fn a_force_restart_sends_no_drain() -> Result<(), TestError> {
     let listener = UnixListener::bind(&service.daemon_socket)?;
     let fake = Arc::new(Mutex::new(FakeState::new(Mode::Clear)));
     let server = tokio::spawn(serve(listener, Arc::clone(&fake)));
-    let waited = restart_in_order(RestartMode::Wait, &service, None).await;
+    let waited = restart_in_order::<rebuild::MainWatch>(RestartMode::Wait, &service, None, service.restart.wait_deadline()).await;
     assert!(waited.is_ok(), "the waiting restart ends when nothing blocks");
     let waited_drains = fake.lock().unwrap().drain_requests.len();
     assert_eq!(
@@ -446,7 +449,7 @@ async fn a_force_restart_sends_no_drain() -> Result<(), TestError> {
         state.drain_requests.clear();
         state.drain_until = None;
     }
-    let forced = restart_in_order(RestartMode::Force, &service, None).await;
+    let forced = restart_in_order::<rebuild::MainWatch>(RestartMode::Force, &service, None, service.restart.wait_deadline()).await;
     stop(server).await?;
     assert!(forced.is_ok(), "a forced restart runs at once");
     let state = fake.lock().unwrap();
@@ -475,7 +478,7 @@ async fn a_refused_drain_is_logged_once_and_the_wait_goes_on() -> Result<(), Tes
     let events = Events::default();
     let result = {
         let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
-        wait_for_blockers(&service, None).await
+        wait_for_blockers::<rebuild::MainWatch>(&service, None, service.restart.wait_deadline()).await
     };
     stop(server).await?;
     let waited = result.ok().expect("the wait ends when the blocker clears");
@@ -497,4 +500,23 @@ async fn a_refused_drain_is_logged_once_and_the_wait_goes_on() -> Result<(), Tes
         .count();
     assert_eq!(logged, 1, "the refusal is logged once for the request: {messages:?}");
     Ok(())
+}
+
+/// A plain restart takes its own deadline from the configured wait, not one shared with another pass.
+#[tokio::test(start_paused = true)]
+async fn a_plain_restart_takes_its_own_deadline() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let service = service_with_wait(dir.path(), 1);
+    let daemon = spawn_blocking_daemon(&service.daemon_socket);
+    let start = tokio::time::Instant::now();
+    let reply = restart_units(RestartMode::Wait, &service).await;
+    let elapsed = start.elapsed();
+    daemon.abort();
+    assert_eq!(reply.outcome, HostOutcome::Refused, "{}", reply.text);
+    assert!(reply.text.contains("still blocked after 1 minutes"), "{}", reply.text);
+    assert_eq!(
+        elapsed,
+        Duration::from_secs(60),
+        "the restart waits its own wait_minutes from now"
+    );
 }

@@ -68,6 +68,10 @@ pub(crate) struct RebuildArgs {
     /// The configuration file, `hostctl.toml`, whose socket the service listens on and whose wait the answer allows.
     #[arg(long, value_name = "FILE")]
     config: PathBuf,
+    /// Restarts at once after the build, without waiting for the blockers to clear; the configuration must allow it
+    /// (`allow_force`).
+    #[arg(long)]
+    force: bool,
     /// The socket of the service, instead of the one the configuration names.
     #[arg(long, value_name = "PATH")]
     socket: Option<PathBuf>,
@@ -214,7 +218,12 @@ pub(crate) fn execute(verb: HostctlVerb, out: &mut impl Write) -> Result<ExitCod
                 .enable_all()
                 .build()
                 .map_err(HostctlError::Runtime)?;
-            runtime.block_on(serve::rebuild::send(&socket, config.wait_minutes(), out))
+            let mode = if args.force {
+                RestartMode::Force
+            } else {
+                RestartMode::Wait
+            };
+            runtime.block_on(serve::rebuild::send(&socket, mode, config.wait_minutes(), out))
         }
         HostctlVerb::Notify(args) => {
             let config = read_config(&args.config)?;

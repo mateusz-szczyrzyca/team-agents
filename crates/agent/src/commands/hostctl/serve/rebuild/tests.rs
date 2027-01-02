@@ -1,11 +1,15 @@
 //! Unit tests of the decisions of a rebuild that the process tests cannot reach: how many passes a rebuild may make.
 
-use super::{MAX_PASSES, may_start_over};
-use super::{RebuildError, build_unit_name, run_unit};
+use super::super::restart::{MainMoved, Stop};
+use super::super::tests::{service_with_wait, spawn_blocking_daemon};
+use super::{
+    Halt, MAIN_POLL, MAX_PASSES, Pass, RebuildError, build_unit_name, may_start_over, rebuild_passes, run_unit,
+};
 use super::{StuckUnit, release_stuck, run_build_unit};
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use tokio::process::Command as ProcessCommand;
 
@@ -16,6 +20,62 @@ fn a_rebuild_starts_over_only_while_it_has_passes_left() {
     assert!(
         !may_start_over(MAX_PASSES),
         "a rebuild that used all its passes is refused"
+    );
+}
+
+/// A watch on `origin/main` that reports a move once `moves_at` has passed; `None` never moves.
+struct MovesAt {
+    /// The instant from which the watch reports that `origin/main` moved.
+    moves_at: Option<tokio::time::Instant>,
+}
+
+impl MainMoved for MovesAt {
+    fn moved(&mut self) -> impl std::future::Future<Output = bool> + Send {
+        std::future::ready(self.moves_at.is_some_and(|at| tokio::time::Instant::now() >= at))
+    }
+}
+
+/// A rebuild whose origin/main moves while its first pass waits keeps the deadline of that first pass: the second
+/// pass is refused at the first deadline, not one `wait_minutes` later.
+#[tokio::test(start_paused = true)]
+async fn a_rebuild_that_starts_over_keeps_its_first_deadline() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let service = service_with_wait(dir.path(), 2);
+    let daemon = spawn_blocking_daemon(&service.daemon_socket);
+    let start = tokio::time::Instant::now();
+    let builds = AtomicU32::new(0);
+    let builds_ref = &builds;
+    let result = rebuild_passes(&service.rebuild, &service, move |pass| async move {
+        builds_ref.fetch_add(1, Ordering::SeqCst);
+        let watch = MovesAt {
+            moves_at: (pass == Pass::First).then(|| start + MAIN_POLL),
+        };
+        Ok((String::from("000000000000"), watch))
+    })
+    .await;
+    let elapsed = start.elapsed();
+    daemon.abort();
+    assert_eq!(
+        builds.load(Ordering::SeqCst),
+        2,
+        "the rebuild built the first pass and started over once"
+    );
+    assert_eq!(
+        elapsed,
+        Duration::from_secs(120),
+        "the start-over waited only what was left of the first deadline"
+    );
+    let text = match result {
+        Err(Halt::Restart(Stop::Refused(text))) => text,
+        Err(Halt::Refused(text)) => panic!("refused before the restart: {text}"),
+        Err(Halt::Restart(Stop::Moved)) => panic!("origin/main moved again"),
+        Err(Halt::Restart(Stop::Failed(_))) => panic!("the restart failed"),
+        Err(Halt::Failed(_)) => panic!("the rebuild failed"),
+        Ok(reply) => panic!("the rebuild was not refused: {reply}"),
+    };
+    assert!(
+        text.contains("still blocked after 2 minutes"),
+        "the refusal names the configured wait: {text}"
     );
 }
 

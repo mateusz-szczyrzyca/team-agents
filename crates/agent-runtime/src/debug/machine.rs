@@ -279,7 +279,7 @@ pub(crate) async fn query_statvfs(
 }
 
 /// Bounded read of a procfs file up to `limit` bytes.
-async fn read_proc_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, MachineError> {
+pub(crate) async fn read_proc_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, MachineError> {
     let mut file = match tokio::fs::File::open(path).await {
         Ok(f) => f,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
@@ -359,6 +359,15 @@ impl ClockTicksProvider for DefaultClockTicks {
     fn program(&self) -> &Path {
         Path::new("getconf")
     }
+}
+
+/// The clock ticks per second the process top counts its percentages by, from the default provider
+/// (`getconf CLK_TCK`, the same fixed program the machine observation uses).
+///
+/// # Errors
+/// [`MachineError`] when the query helper cannot run, or its answer is not a count.
+pub(crate) async fn clock_ticks_per_second() -> Result<std::num::NonZeroU64, MachineError> {
+    query_clock_ticks_from(Path::new("getconf"), "CLK_TCK").await
 }
 
 /// Collects machine metrics using an injected statvfs provider (for tests).

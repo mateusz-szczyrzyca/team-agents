@@ -5,6 +5,7 @@
 //! log and the notice only.
 
 use std::ffi::{OsStr, OsString};
+use std::future::Future;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use agent_core::hostctl::{HostConfig, HostOutcome, HostReply, HostRequest, HostV
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command as ProcessCommand};
 
-use super::restart::{self, Asked, CLIENT_MARGIN, Stop};
+use super::restart::{self, Asked, CLIENT_MARGIN, MainMoved, Stop};
 use super::{self as serve, Carried, RestartNotice, Service};
 use agent_runtime::process::error_chain;
 
@@ -810,7 +811,7 @@ pub(super) struct MainWatch {
     /// The commit the rebuild stands on.
     target: String,
     /// The instant from which origin is asked again.
-    next_ask: Instant,
+    next_ask: tokio::time::Instant,
 }
 
 impl MainWatch {
@@ -820,17 +821,17 @@ impl MainWatch {
             mirror,
             origin,
             target,
-            next_ask: Instant::now() + MAIN_POLL,
+            next_ask: tokio::time::Instant::now() + MAIN_POLL,
         }
     }
 
     /// Whether `origin/main` is no longer the commit of the rebuild. Asks origin only when a minute has passed since the
     /// last ask. A failed ask is logged and counts as not moved: the rebuild goes on, and the next ask comes a minute later.
     pub(super) async fn moved(&mut self) -> bool {
-        if Instant::now() < self.next_ask {
+        if tokio::time::Instant::now() < self.next_ask {
             return false;
         }
-        self.next_ask = Instant::now() + MAIN_POLL;
+        self.next_ask = tokio::time::Instant::now() + MAIN_POLL;
         match fetch_main(&self.mirror, &self.origin).await {
             Ok(head) => head != self.target,
             Err(error) => {
@@ -841,12 +842,18 @@ impl MainWatch {
     }
 }
 
+impl MainMoved for MainWatch {
+    async fn moved(&mut self) -> bool {
+        MainWatch::moved(self).await
+    }
+}
+
 /// Fetches, builds, tags, and restarts the daemon on the image; starts over when `origin/main` moves while the restart
 /// waits. Gives the text of the reply when the restart is done.
 ///
 /// # Errors
 /// [`Halt`] for a refusal, a failed step or a restart that stops.
-async fn rebuild_in_order(settings: &Settings, service: &Service) -> Result<String, Halt> {
+async fn rebuild_in_order(settings: &Settings, mode: RestartMode, service: &Service) -> Result<String, Halt> {
     release_stuck(&service.stuck).await.map_err(|error| {
         Halt::Refused(format!(
             "refused: a build unit may still run, because its stop failed: {}; stop the unit by hand and ask again",
@@ -861,22 +868,66 @@ async fn rebuild_in_order(settings: &Settings, service: &Service) -> Result<Stri
     };
     let state = state_dir()?;
     let mirror = prepare_mirror(&state).await?;
-    let mut pass = Pass::First;
-    let mut passes = 0_u32;
-    loop {
-        passes = passes.saturating_add(1);
-        let target = fetch_main(&mirror, origin).await?;
+    let stuck = &service.stuck;
+    let mirror_ref = mirror.as_path();
+    let state_ref = state.as_path();
+    let build_pass = move |pass| async move {
+        let target = fetch_main(mirror_ref, origin).await?;
         let short = short_sha(&target);
-        let export = export(&mirror, &target, &state).await?;
-        let built = build(settings, &export, &short, &service.stuck).await;
+        let export = export(mirror_ref, &target, state_ref).await?;
+        let built = build(settings, &export, &short, stuck).await;
         // A unit whose stop failed may still write into the export: the export stays until its stop is confirmed.
-        if service.stuck.recorded().is_none() {
+        if stuck.recorded().is_none() {
             remove_export(&export).await;
         }
         built?;
         tag(settings, &short, pass).await?;
-        let mut watch = MainWatch::new(mirror.clone(), origin.to_owned(), target);
-        match restart::restart_in_order(RestartMode::Wait, service, Some(&mut watch)).await {
+        let watch = MainWatch::new(mirror_ref.to_path_buf(), origin.to_owned(), target);
+        Ok((short, watch))
+    };
+    match mode {
+        RestartMode::Wait => rebuild_passes(settings, service, build_pass).await,
+        RestartMode::Force => rebuild_passes_with(RestartMode::Force, settings, service, build_pass).await,
+    }
+}
+
+/// Builds and restarts the passes of a rebuild, starting over while `origin/main` moves; gives the text of the reply
+/// when the restart is done. `build_pass` builds one pass and gives the short sha of its image and its watch on origin.
+///
+/// # Errors
+/// [`Halt`] for a failed pass, a refusal, or a restart that stops.
+async fn rebuild_passes<W, F, Fut>(settings: &Settings, service: &Service, build_pass: F) -> Result<String, Halt>
+where
+    W: MainMoved,
+    F: FnMut(Pass) -> Fut,
+    Fut: Future<Output = Result<(String, W), Halt>>,
+{
+    rebuild_passes_with(RestartMode::Wait, settings, service, build_pass).await
+}
+
+/// The passes of [`rebuild_passes`], with the restart of each pass in `mode`: a forced rebuild restarts at once after
+/// its first build, so no blocker is waited for and `origin/main` is never watched.
+///
+/// # Errors
+/// [`Halt`] for a failed pass, a refusal, or a restart that stops.
+async fn rebuild_passes_with<W, F, Fut>(
+    mode: RestartMode,
+    settings: &Settings,
+    service: &Service,
+    mut build_pass: F,
+) -> Result<String, Halt>
+where
+    W: MainMoved,
+    F: FnMut(Pass) -> Fut,
+    Fut: Future<Output = Result<(String, W), Halt>>,
+{
+    let deadline = service.restart.wait_deadline();
+    let mut pass = Pass::First;
+    let mut passes = 0_u32;
+    loop {
+        passes = passes.saturating_add(1);
+        let (short, mut watch) = build_pass(pass).await?;
+        match restart::restart_in_order(mode, service, Some(&mut watch), deadline).await {
             Ok(restarted) => {
                 let pruned = prune(settings).await;
                 return Ok(format!(
@@ -913,9 +964,19 @@ fn halt_reply(halt: Halt) -> HostReply {
     }
 }
 
-/// Carries out a rebuild asked by `from`: admits it by the hourly limit of the restarts and of the rebuilds, logs it when admitted (and again
+/// Carries out a rebuild asked by `from` in `mode` (force is refused unless the configuration allows it): admits it by the hourly limit of the restarts and of the rebuilds, logs it when admitted (and again
 /// when it does not end done), and notifies the human with how it ended.
-pub(super) async fn carry_out(from: &str, service: &Service) -> Carried {
+pub(super) async fn carry_out(mode: RestartMode, from: &str, service: &Service) -> Carried {
+    // Refused before anything is fetched or built, and before the hourly limit is charged, as a forced restart is.
+    if mode == RestartMode::Force && !service.restart.allows_force() {
+        let reply = HostReply {
+            outcome: HostOutcome::Failed,
+            text: "refused: force is not allowed: the configuration says allow_force = false; rebuild without force"
+                .to_owned(),
+        };
+        restart::notify_human(Asked::Rebuild, from, &reply, RestartNotice::Refusal, service).await;
+        return Carried::unlogged(reply);
+    }
     if !service.restart.admit_rebuild(Instant::now()) {
         let reply = HostReply {
             outcome: HostOutcome::Refused,
@@ -928,7 +989,7 @@ pub(super) async fn carry_out(from: &str, service: &Service) -> Carried {
     if let Err(error) = service.record(HostVerb::Rebuild.name(), from, HostOutcome::Done).await {
         return Carried::unlogged(serve::failure(&error));
     }
-    let reply = match rebuild_in_order(&service.rebuild, service).await {
+    let reply = match rebuild_in_order(&service.rebuild, mode, service).await {
         Ok(text) => HostReply {
             outcome: HostOutcome::Done,
             text,
@@ -951,7 +1012,7 @@ pub(super) async fn carry_out(from: &str, service: &Service) -> Carried {
     Carried::logged(reply)
 }
 
-/// Sends a rebuild to the service at `socket`, writes its answer to `out` and gives the exit status it earns. The answer
+/// Sends a rebuild in `mode` (a forced one restarts at once after its build) to the service at `socket`, writes its answer to `out` and gives the exit status it earns. The answer
 /// may take as long as the build, the configured wait for the blockers, and the restart take.
 ///
 /// # Errors
@@ -959,10 +1020,14 @@ pub(super) async fn carry_out(from: &str, service: &Service) -> Carried {
 /// cannot be written.
 pub(in crate::commands::hostctl) async fn send(
     socket: &Path,
+    mode: RestartMode,
     wait_minutes: u32,
     out: &mut impl std::io::Write,
 ) -> Result<std::process::ExitCode, HostctlError> {
-    let request = HostRequest::Rebuild { from: FROM.to_owned() };
+    let request = HostRequest::Rebuild {
+        mode,
+        from: FROM.to_owned(),
+    };
     notify::send_request(socket, &request, out, answer_within(wait_minutes)).await
 }
 
