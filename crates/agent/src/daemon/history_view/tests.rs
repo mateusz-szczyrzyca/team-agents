@@ -1352,7 +1352,10 @@ async fn models_and_reminders_are_refused_before_materializing_unbounded_history
     seed_many_reminders(&path, 100);
     let budget = 8 * 1024;
     for view in [
-        HistoryView::Models { days: 3650, json: false },
+        HistoryView::Models {
+            days: 3650,
+            json: false,
+        },
         HistoryView::Models { days: 3650, json: true },
         HistoryView::Reminders { days: 3650 },
     ] {
@@ -1391,7 +1394,10 @@ async fn over_budget_models_and_reminders_leave_the_work_pool_responsive() {
         super::answer_within(
             &work,
             Some(&path),
-            request(HistoryView::Models { days: 3650, json: false }),
+            request(HistoryView::Models {
+                days: 3650,
+                json: false
+            }),
             budget
         ),
         super::answer_within(
