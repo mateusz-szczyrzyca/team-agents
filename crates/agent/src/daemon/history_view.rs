@@ -451,7 +451,7 @@ fn calls_too_large() -> Failure {
 fn days_too_large() -> Failure {
     failure(
         FailureKind::Invalid,
-        "the view is larger than 4 MiB; narrow it: a smaller --days (agent log --models --days 7)",
+        "the view is larger than 4 MiB; narrow it: a smaller --days",
     )
 }
 
