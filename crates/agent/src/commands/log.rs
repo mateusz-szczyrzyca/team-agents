@@ -1,6 +1,6 @@
 //! `agent log`: tell the story of a round or a team from the history database, which is read directly: no daemon is asked.
 
-mod calls;
+pub(crate) mod calls;
 pub(crate) mod follow;
 pub(crate) mod models;
 pub(crate) mod reminders;
@@ -102,9 +102,6 @@ pub(crate) enum LogError {
     /// The daemon's history answer stopped at a run whose metadata did not fit the answer budget.
     #[error("history steps left out past the answer budget at run {0}")]
     HistoryCut(RunId),
-    /// A supervisor without a local history asked for a view that is read from the file; the row form example.
-    #[error("no local history.db; read the rows through the daemon, for example `{0}`")]
-    NoLocalHistory(String),
     /// The history has no such round.
     #[error("the history has no round {round}")]
     UnknownRound {
@@ -171,15 +168,6 @@ pub(crate) enum LogError {
 }
 
 impl LogError {
-    /// The failure of a supervisor without a local history that asked for a local-only view, naming a row form.
-    pub(crate) fn missing_local_history(round: Option<&RoundId>, team: Option<&TeamId>) -> Self {
-        let (flag, id) = match (team, round) {
-            (Some(id), _) => ("--team", id.to_string()),
-            (None, Some(id)) => ("--round", id.to_string()),
-            (None, None) => ("--team", "TEAM (or --task TASK)".to_owned()),
-        };
-        Self::NoLocalHistory(format!("agent log {flag} {id} -n 50"))
-    }
     /// The exit status of the command for this failure: its own for an ID the history does not know.
     pub(crate) const fn exit_code(&self) -> u8 {
         match self {
@@ -195,7 +183,6 @@ impl LogError {
             | Self::InvalidHistory(_)
             | Self::UnexpectedReply(_)
             | Self::HistoryCut(_)
-            | Self::NoLocalHistory(_)
             | Self::Output(_)
             | Self::FollowRuntime(_)
             | Self::RemindersAlone

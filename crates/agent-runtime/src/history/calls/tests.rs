@@ -237,3 +237,48 @@ fn reader_takes_the_rows_of_the_task_in_the_time_and_the_window_asked() {
         .unwrap();
     assert_eq!(ids(&after), [3, 4], "only the rows after id 1 of the task");
 }
+
+#[test]
+fn bounded_calls_without_a_task_filter_refuse_an_oversized_payload_before_the_row_probe() {
+    use crate::history::{CallQuery, CallWindow, ReadError, Reader};
+    use agent_core::history::MaxTextBytes;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    drop(crate::history::HistoryDb::open(&path, MaxTextBytes::default()).unwrap());
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection
+        .execute(
+            "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,stdout,\
+             stdout_bytes,stderr,stderr_bytes) VALUES('2026-11-11T19:31:00Z','git','fetch',?1,NULL,NULL,NULL,NULL,\
+             1,0,'ok',CAST(?2 AS TEXT),70000,'',0)",
+            rusqlite::params![
+                serde_json::to_string(&vec!["x".repeat(70_000)]).unwrap(),
+                vec![0xffu8; 70_000],
+            ],
+        )
+        .unwrap();
+    drop(connection);
+    let reader = Reader::open(&path).unwrap();
+    let query = CallQuery {
+        task: None,
+        run: None,
+        since: None,
+        until: None,
+        window: CallWindow::Newest(100),
+    };
+    let calls = std::cell::Cell::new(0usize);
+    let cancelled = || {
+        calls.set(calls.get() + 1);
+        false
+    };
+
+    let error = reader
+        .outside_calls_within(&query, 65_536, &cancelled)
+        .expect_err("the oversized payload passes the budget");
+    assert!(matches!(error, ReadError::TooLarge { limit: 65_536 }), "{error:?}");
+    assert_eq!(
+        calls.get(),
+        1,
+        "the budget check refuses before the row loop probes cancellation"
+    );
+}

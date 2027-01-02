@@ -386,3 +386,91 @@ fn other_task_passed_gate_does_not_stop_owner_failure_count() {
     .unwrap();
     assert_eq!(facts(&path).first(), Some(&round_a()));
 }
+
+#[test]
+fn model_facts_between_within_returns_the_same_facts_within_a_large_budget() {
+    let (_dir, path, _db) = profile_history();
+    let reader = Reader::open(&path).unwrap();
+
+    let (rounds, runs) = reader
+        .model_facts_between_within(stamp(FROM), stamp(TO), 1_000_000, &|| false)
+        .unwrap();
+
+    assert_eq!(rounds, facts(&path));
+    assert_eq!(runs, reader.run_facts_between(stamp(FROM), stamp(TO)).unwrap());
+}
+
+#[test]
+fn model_facts_between_within_refuses_an_oversized_range_before_decoding() {
+    let (_dir, path, _db) = profile_history();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute(
+        "UPDATE runs SET agent = 'Not A Name' WHERE run = 'run-20261203-090100-eeee'",
+        [],
+    )
+    .unwrap();
+    drop(raw);
+    let reader = Reader::open(&path).unwrap();
+
+    let error = reader
+        .model_facts_between_within(stamp(FROM), stamp(TO), 2_000, &|| false)
+        .expect_err("the runs pass the budget before the invalid agent is decoded");
+
+    assert!(matches!(error, ReadError::TooLarge { limit: 2_000 }), "{error:?}");
+}
+
+#[test]
+fn model_facts_between_within_refuses_oversized_round_event_payloads_before_decoding() {
+    let (_dir, path, _db) = profile_history();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "PRAGMA ignore_check_constraints = ON;
+         DROP TRIGGER history_search_update;",
+    )
+    .unwrap();
+    raw.execute(
+        "UPDATE history_records SET payload = CAST(?1 AS TEXT) WHERE payload IS NOT NULL",
+        rusqlite::params![vec![0xffu8; 100_000]],
+    )
+    .unwrap();
+    drop(raw);
+    let reader = Reader::open(&path).unwrap();
+
+    let error = reader
+        .model_facts_between_within(stamp(FROM), stamp(TO), 50_000, &|| false)
+        .expect_err("the round event payloads pass the budget before decoding");
+
+    assert!(matches!(error, ReadError::TooLarge { limit: 50_000 }), "{error:?}");
+}
+
+#[test]
+fn model_facts_between_within_refuses_oversized_handover_fields_before_decoding() {
+    let (_dir, path, _db) = profile_history();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch("PRAGMA ignore_check_constraints = ON").unwrap();
+    raw.execute(
+        "UPDATE daemon_logs SET fields = CAST(?1 AS TEXT) WHERE event = 'task_handed_over'",
+        rusqlite::params![vec![0xffu8; 100_000]],
+    )
+    .unwrap();
+    drop(raw);
+    let reader = Reader::open(&path).unwrap();
+
+    let error = reader
+        .model_facts_between_within(stamp(FROM), stamp(TO), 50_000, &|| false)
+        .expect_err("the handover fields pass the budget before decoding");
+
+    assert!(matches!(error, ReadError::TooLarge { limit: 50_000 }), "{error:?}");
+}
+
+#[test]
+fn model_facts_between_within_stops_when_cancelled() {
+    let (_dir, path, _db) = profile_history();
+    let reader = Reader::open(&path).unwrap();
+
+    let error = reader
+        .model_facts_between_within(stamp(FROM), stamp(TO), 1_000_000, &|| true)
+        .expect_err("the read is cancelled");
+
+    assert!(matches!(error, ReadError::Cancelled), "{error:?}");
+}

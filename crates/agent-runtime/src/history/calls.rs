@@ -8,6 +8,7 @@ use std::{fmt, time::Duration};
 use tracing::{Level, Metadata};
 
 mod read;
+pub(super) use read::read_rows_within;
 pub use read::{CallQuery, CallRow, CallWindow};
 pub(super) use read::{read_rows, read_rows_of_tasks, read_rows_of_tasks_within};
 
