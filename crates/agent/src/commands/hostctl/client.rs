@@ -74,6 +74,7 @@ pub(super) fn execute(verb: &HostctlVerb, out: &mut impl Write) -> Option<Result
             ),
             HostctlVerb::Rebuild(args) => (
                 HostRequest::Rebuild {
+                    mode: RestartMode::Wait,
                     from: serve::rebuild::FROM.to_owned(),
                 },
                 args.socket.as_deref().unwrap_or_else(|| config.socket()),

@@ -68,6 +68,10 @@ pub(crate) struct RebuildArgs {
     /// The configuration file, `hostctl.toml`, whose socket the service listens on and whose wait the answer allows.
     #[arg(long, value_name = "FILE")]
     config: PathBuf,
+    /// Restarts at once after the build, without waiting for the blockers to clear; the configuration must allow it
+    /// (`allow_force`).
+    #[arg(long)]
+    force: bool,
     /// The socket of the service, instead of the one the configuration names.
     #[arg(long, value_name = "PATH")]
     socket: Option<PathBuf>,

@@ -410,6 +410,10 @@ pub enum HostRequest {
     /// Rebuilds the image from `origin/main` and restarts the daemon on it. It takes no values: the origin, the image and
     /// the build command are the configuration's.
     Rebuild {
+        /// Whether the restart after the build waits for the blockers; `force` is refused unless the configuration
+        /// allows it.
+        #[serde(default)]
+        mode: RestartMode,
         /// Who asks, as free text: the service logs it and notifies the human with it.
         #[serde(default)]
         from: String,
@@ -453,7 +457,7 @@ impl HostRequest {
             Self::Status { from }
             | Self::Notify { from, .. }
             | Self::Restart { from, .. }
-            | Self::Rebuild { from }
+            | Self::Rebuild { from, .. }
             | Self::Host { from } => from,
         }
     }

@@ -962,7 +962,10 @@ pub(in crate::commands::hostctl) async fn send(
     wait_minutes: u32,
     out: &mut impl std::io::Write,
 ) -> Result<std::process::ExitCode, HostctlError> {
-    let request = HostRequest::Rebuild { from: FROM.to_owned() };
+    let request = HostRequest::Rebuild {
+        mode: RestartMode::Wait,
+        from: FROM.to_owned(),
+    };
     notify::send_request(socket, &request, out, answer_within(wait_minutes)).await
 }
 
