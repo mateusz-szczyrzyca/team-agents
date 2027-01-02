@@ -76,6 +76,8 @@ struct Fixture {
     home: PathBuf,
     /// The directory of the server, `hostctl.toml` and the fake `systemctl`.
     root: PathBuf,
+    /// The fake procfs the service's report reads, written at the fixture's known values.
+    procfs: PathBuf,
     /// The socket the service listens on.
     socket: PathBuf,
     /// The log of the fake `systemctl`.
@@ -112,10 +114,13 @@ fn fixture() -> Result<Fixture, TestError> {
     write_token(&home.join("control.token"), OWNER_TOKEN)?;
 
     std::fs::write(root.join("hostctl.toml"), configuration(&service, &home))?;
+    let procfs = root.join("procfs");
+    write_procfs(&procfs)?;
     Ok(Fixture {
         _dir: dir,
         home,
         root,
+        procfs,
         socket: service.join("hostctl.sock"),
         systemctl_log,
     })
@@ -152,6 +157,14 @@ async fn start_service(fixture: &mut Fixture) -> Result<Child, TestError> {
         .arg("--config")
         .arg(fixture.root.join("hostctl.toml"))
         .env("PATH", format!("{}:/usr/bin:/bin", bin.to_string_lossy()))
+        // The fixture's procfs and the window of about 0: no report of an unreadable cpu section than
+        // the one the fake's two equal reads give, and every number in the report is the fixture's,
+        // not the real host's (the review's request on this file).
+        .env(
+            "AGENT_HOSTCTL_PROCFS",
+            fixture.procfs.to_string_lossy().into_owned(),
+        )
+        .env("AGENT_HOSTCTL_SAMPLE_SECONDS", "0")
         .current_dir(&fixture.root)
         .kill_on_drop(true)
         .stderr(std::process::Stdio::piped())
@@ -449,8 +462,23 @@ async fn host_is_answered_while_a_rebuild_holds_the_slot() -> Result<(), TestErr
 
     let reply = ask_long(&fixture.socket, &host_request(&fixture).await?).await?;
     assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
-    assert!(reply.text.contains("load: 1m "), "{}", reply.text);
-    assert!(reply.text.contains("services:"), "{}", reply.text);
+    let cpus = u32::try_from(std::thread::available_parallelism()?.get())?;
+    assert_eq!(
+        line_starting_with(&reply.text, "load: "),
+        Some(format!("load: 1m 50.12 5m 74.50 15m 105.87 · cpus {cpus}")),
+        "{}",
+        reply.text
+    );
+    let gib = 1024.0 * 1024.0 * 1024.0;
+    assert!(
+        line_starting_with(&reply.text, "cpu: not readable").is_some()
+            && line_starting_with(&reply.text, &format!("memory: {:.2} of", (65_720_320.0 - 22_385_000.0) * 1024.0 / gib))
+                .is_some()
+            && line_starting_with(&reply.text, "disk: ").is_some_and(|line| line
+                .ends_with("on the filesystem of AGENTS_HOME")),
+        "{}",
+        reply.text
+    );
 
     let held = ask(&fixture.socket, &restart_request(&fixture).await?).await?;
     assert_eq!(held.outcome, HostOutcome::Refused, "{}", held.text);
