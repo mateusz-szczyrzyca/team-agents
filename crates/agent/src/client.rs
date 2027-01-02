@@ -279,6 +279,11 @@ impl Connection {
     /// cached format is kept, since every request names its own format. Nothing is an error but a failure that is not a
     /// refusal.
     pub(crate) async fn request_resources(&mut self, client: Client) -> Result<Vec<ResourceStatus>, ClientError> {
+        // A daemon that answered the status negotiation in the legacy format does not speak protocol 15: asking again
+        // after its answer would be an extra exchange an old daemon may not accept.
+        if self.format == Some(ReplyFormat::Legacy) {
+            return Ok(Vec::new());
+        }
         let command = Command::Status(agent_core::protocol::StatusRequest { target: None });
         match self
             .converse_format(
