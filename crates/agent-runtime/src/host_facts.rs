@@ -325,5 +325,33 @@ fn share(part: u64, total: u64) -> f64 {
     part / total * 100.0
 }
 
+/// Gathers every section of the host report in one struct: the readers run one after another.
+///
+/// The CPU split is taken live: two reads of `/proc/stat` a `window` apart. A section that cannot be
+/// read is its reason in the struct; the report names it and keeps the others.
+pub async fn gather(
+    procfs: &Path,
+    home: &Path,
+    provider: Arc<dyn StatvfsProvider>,
+    window: Duration,
+    units: &[String],
+) -> agent_core::hostctl::HostFacts {
+    agent_core::hostctl::HostFacts {
+        load: load_facts(procfs).await,
+        cpu: cpu_split(
+            procfs,
+            window,
+            |window| {
+                Box::pin(async move { tokio::time::sleep(window).await })
+            },
+        )
+        .await,
+        memory: memory_facts(procfs).await,
+        disk: disk_facts(home, provider).await,
+        // The service's own line is appended by the caller, which knows its version and its start.
+        services: Ok(unit_lines(units).await),
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -134,7 +134,7 @@ pub(crate) enum MachineError {
 
 /// Raw statistics from a statvfs call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct StatvfsStats {
+pub struct StatvfsStats {
     /// Fundamental file system block size.
     pub fragment_size: u64,
     /// Block size.
@@ -218,7 +218,7 @@ struct FsFact {
 }
 
 /// Provider of statvfs statistics.
-pub(crate) trait StatvfsProvider: Send + Sync + 'static {
+pub trait StatvfsProvider: Send + Sync + 'static {
     /// Queries statvfs for `path`.
     fn statvfs(&self, path: &Path) -> Result<StatvfsStats, rustix::io::Errno>;
 }
@@ -234,6 +234,11 @@ where
 
 /// Default production provider delegating to `rustix::fs::statvfs`.
 struct DefaultStatvfs;
+
+/// The system's statvfs: the provider the service measures the agent home's filesystem with.
+pub fn default_statvfs() -> std::sync::Arc<dyn StatvfsProvider> {
+    std::sync::Arc::new(DefaultStatvfs)
+}
 
 impl StatvfsProvider for DefaultStatvfs {
     fn statvfs(&self, path: &Path) -> Result<StatvfsStats, rustix::io::Errno> {
@@ -308,8 +313,7 @@ async fn read_proc_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, MachineEr
 }
 
 /// Bounded read of a procfs file converted to UTF-8 string up to `limit` bytes.
-pub(crate) async fn read_proc_string_bounded(path: &Path, limit: u64) -> Result<String, MachineError> {
-    let bytes = read_proc_bounded(path, limit).await?;
+pub(crate) async fn read_proc_string_bounded(path: &Path, limit: u64) -> Result<String, MachineError> {    let bytes = read_proc_bounded(path, limit).await?;
     String::from_utf8(bytes).map_err(|source| MachineError::Utf8 {
         path: path.to_path_buf(),
         source,

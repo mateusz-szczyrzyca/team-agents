@@ -15,6 +15,7 @@ use agent_core::hostctl::{
     HOUR, HostConfig, HostOutcome, HostReply, HostRequest, HostVerb, NOTIFY_PER_HOUR, RateLimit, check_notification,
 };
 use agent_core::ids::SupervisorName;
+use agent_core::local_time::Zone;
 use agent_core::log::LogEvent;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::OwnedReadHalf;
@@ -22,9 +23,9 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::timeout;
 
+pub(super) mod host;
 pub(super) mod rebuild;
 pub(super) mod restart;
-
 use super::{audit, auth, status};
 use rebuild::Settings as RebuildSettings;
 use restart::Settings as RestartSettings;
@@ -286,6 +287,13 @@ struct Service {
     log: PathBuf,
     /// The slot that a request holds while it is carried out.
     slot: Slot,
+    /// The slot that a `host` request holds while it gathers: the report answers without the service-wide slot,
+    /// and it runs alone.
+    host_slot: Slot,
+    /// The units of `hostctl.toml`, which the `host` verbs' services section shows.
+    units: Vec<String>,
+    /// Where the procfs root is, usually `/proc`; the tests read a fake one.
+    procfs: PathBuf,
     /// The last room-written and in-flight status signatures per supervisor; a mutex that is never held across an
     /// await.
     statuses: Mutex<StatusState>,
@@ -307,6 +315,31 @@ struct Service {
     outcome_notices: Mutex<RateLimit>,
     /// How many notification files were made, which keeps their names apart in one service.
     files: AtomicU64,
+}
+
+/// The text the report shows for `agent-hostctl`, its own service: the version and its start.
+fn own_line() -> String {
+    format!(
+        "agent-hostctl: this service, agent {}, up since {}",
+        agent_core::VERSION,
+        agent_start()
+    )
+}
+
+/// The moment this process started, as the zone of the host reads it (`2027-01-01 12:00:00`); UTC, marked, when the
+/// zone cannot be found.
+fn agent_start() -> String {
+    let zone = Zone::Lookup(offset_at);
+    // A clock of year 0 to 9999 is always in range; the fallback names the epoch as UTC if the clock says otherwise.
+    match agent_core::state::Timestamp::from_utc(time::UtcDateTime::now()) {
+        Ok(moment) => zone.stamp(moment),
+        Err(_too_far) => String::from("1970-01-01 00:00:00 UTC"),
+    }
+}
+/// The machine's offset from UTC at `at`, or nothing when the machine cannot tell it: the zone then shows UTC, marked.
+fn offset_at(at: time::OffsetDateTime) -> Option<time::UtcOffset> {
+    // A failure is the specified fallback of `Zone::Lookup`, which marks the time as UTC; the reason is not kept.
+    time::UtcOffset::local_offset_at(at).ok()
 }
 
 /// The notice `serve` logs once at its start when the file still has the removed `clone` key; `None` when it has none.
@@ -336,6 +369,9 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
         daemon_socket: config.agents_home().join(status::SOCKET_FILE),
         log: directory_of(socket)?.join(LOG_FILE),
         slot: Slot::new(),
+        host_slot: Slot::new(),
+        units: config.units().to_vec(),
+        procfs: PathBuf::from("/proc"),
         statuses: Mutex::new(StatusState::default()),
         notify: config.notify().to_vec(),
         restart,
@@ -526,11 +562,10 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
     if let Some((name, request)) = audit_request {
         let result = match &request {
             HostRequest::Status { .. } => audit_status(&service, name, &request, &reply).await,
-            HostRequest::Notify { .. } | HostRequest::Restart { .. } | HostRequest::Rebuild { .. } => {
+            HostRequest::Notify { .. } | HostRequest::Restart { .. } | HostRequest::Rebuild { .. }
+            | HostRequest::Host { .. } => {
                 audit::record(&service.agents_home, &service.daemon_socket, name, &request, &reply).await
             }
-            // The stub of the RED commit: the host verb's room audit is written by the GREEN commit.
-            HostRequest::Host { .. } => Ok(()),
         };
         if let Err(error) = result {
             // Host recovery remains available while the daemon and its room are unavailable.
@@ -639,6 +674,11 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
             text: error.to_string(),
         });
     }
+    // A host request takes no service-wide slot: it is answered while a restart or rebuild waits, and it runs
+    // alone on the host's slot of its own.
+    if let HostRequest::Host { .. } = request {
+        return host::carry_out(service).await;
+    }
     let _guard = match service.slot.try_take(request.verb()) {
         Ok(guard) => guard,
         Err(holder) => {
@@ -662,11 +702,7 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
         }
     };
     match request {
-        // The stub of the RED commit: the host report is carried out by the GREEN commit.
-        HostRequest::Host { .. } => Carried::unlogged(HostReply {
-            outcome: HostOutcome::Failed,
-            text: "the host report is not written yet".to_owned(),
-        }),
+        HostRequest::Host { .. } => host::carry_out(service).await,
         HostRequest::Status { .. } => Carried::unlogged(match status::answer(&service.daemon_socket).await {
             status::Answer::Answering(text) | status::Answer::Busy(text) => HostReply {
                 outcome: HostOutcome::Done,

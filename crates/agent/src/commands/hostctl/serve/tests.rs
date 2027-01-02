@@ -4,6 +4,7 @@ use agent_core::hostctl::{
     HOUR, HostConfig, HostOutcome, HostReply, HostRequest, HostVerb, NOTIFY_PER_HOUR, RateLimit,
 };
 
+use std::path::PathBuf;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
@@ -77,6 +78,9 @@ fn service(dir: &Path) -> Service {
         daemon_socket: home.join("agent.sock"),
         log: dir.join("hostctl.log"),
         slot: Slot::new(),
+        host_slot: Slot::new(),
+        units: config.units().to_vec(),
+        procfs: PathBuf::from("/proc"),
         statuses: Mutex::new(super::StatusState::default()),
         notify: config.notify().to_vec(),
         restart,
