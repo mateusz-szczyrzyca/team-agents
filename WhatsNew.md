@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.522.0 — 02.01.2027 — PR #1371
+
+### Bug fixes
+- [agent] A reviewer whose run was cut is told the pull request's head again when it goes on, not the commit it had checked out itself, and its worktree is put back at that head.
+
 ## agent-web 0.166.0 — 02.01.2027 — PR #1367
 
 ### Enhancements
