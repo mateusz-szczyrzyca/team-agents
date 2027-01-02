@@ -82,6 +82,9 @@ pub const IDLE_CAUSE_PROTOCOL_VERSION: u32 = 13;
 /// The negotiated version carrying the state of each `[resources.NAME]` on status answers.
 pub const RESOURCES_PROTOCOL_VERSION: u32 = 14;
 
+/// The negotiated version carrying the end of a restart drain on status answers.
+pub const DRAIN_PROTOCOL_VERSION: u32 = 15;
+
 /// Wire format requested by a client, with metadata limited to the negotiated version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplyFormat {
@@ -107,6 +110,8 @@ pub enum ReplyFormat {
     IdleCause,
     /// Version fourteen, including the state of each shared device on status answers.
     Resources,
+    /// Version fifteen, including the end of a restart drain on status answers.
+    Drain,
 }
 
 /// Longest line a client may send, in bytes: a task list (1 MiB at most) with room for the rest of the request.
@@ -317,6 +322,11 @@ fn encode_resources<T: Serialize>(message: &T) -> Result<String, EncodeError> {
         *protocol = serde_json::Value::from(RESOURCES_PROTOCOL_VERSION);
     }
     encode(&value)
+}
+
+/// Serializes protocol fifteen, carrying the end of a restart drain on status answers.
+fn encode_drain<T: Serialize>(message: &T) -> Result<String, EncodeError> {
+    encode(message)
 }
 
 /// Projects only the resume result for strict clients that predate protocol twelve.
@@ -743,6 +753,7 @@ impl Frame {
             ReplyFormat::Resume => encode_resume(self),
             ReplyFormat::IdleCause => encode_idle_cause(self),
             ReplyFormat::Resources => encode_resources(self),
+            ReplyFormat::Drain => encode_drain(self),
         }
     }
 

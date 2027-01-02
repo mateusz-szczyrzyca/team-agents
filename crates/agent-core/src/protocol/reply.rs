@@ -46,6 +46,10 @@ pub struct Response {
     /// the answers of a daemon before it told them, and from every answer to a client of an older version.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<ResourceStatus>,
+    /// The end of the restart drain the daemon asked for, on the answer to a status request of protocol 15; absent when
+    /// no drain is in force and from every answer to a client of an older version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drain_until: Option<Timestamp>,
 }
 
 /// One `[resources.NAME]` of the daemon: who holds its device, how many callers wait for it, and the device that is
@@ -1340,6 +1344,7 @@ impl Response {
             split: None,
             daemon_versions: None,
             resources: Vec::new(),
+            drain_until: None,
         }
     }
 
@@ -1353,6 +1358,7 @@ impl Response {
             split: None,
             daemon_versions: None,
             resources: Vec::new(),
+            drain_until: None,
         }
     }
 }
@@ -2070,6 +2076,9 @@ mod daemon_versions_tests;
 
 #[cfg(test)]
 mod resources_tests;
+
+#[cfg(test)]
+mod drain_tests;
 
 #[cfg(test)]
 mod start_hold_tests;

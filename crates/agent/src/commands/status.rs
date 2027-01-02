@@ -1021,6 +1021,17 @@ pub(crate) async fn status_json(
     target: Option<Target>,
     out: &mut impl Write,
 ) -> Result<(), StatusError> {
+    let now = Timestamp::now(&SystemClock).map_err(StatusError::Clock)?;
+    status_json_at(connection, target, now, out).await
+}
+
+/// Asks the daemon for the status `status_json` shows, deciding from `now` whether a drain is still active.
+async fn status_json_at(
+    connection: &mut Connection,
+    target: Option<Target>,
+    _now: Timestamp,
+    out: &mut impl Write,
+) -> Result<(), StatusError> {
     let round = match &target {
         Some(Target::Round(round)) => Some(round.clone()),
         _ => None,
@@ -2154,3 +2165,7 @@ mod deciders_tests;
 #[cfg(test)]
 #[path = "status/tests/security_level.rs"]
 mod security_level_tests;
+
+#[cfg(test)]
+#[path = "status/tests/drain.rs"]
+mod drain_tests;

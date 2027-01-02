@@ -803,7 +803,8 @@ fn carries_versions(format: ReplyFormat) -> bool {
         | ReplyFormat::Shares
         | ReplyFormat::Resume
         | ReplyFormat::IdleCause
-        | ReplyFormat::Resources => true,
+        | ReplyFormat::Resources
+        | ReplyFormat::Drain => true,
         ReplyFormat::Legacy | ReplyFormat::Split | ReplyFormat::Plan | ReplyFormat::Executor => false,
     }
 }

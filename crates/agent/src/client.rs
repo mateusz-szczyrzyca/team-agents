@@ -618,7 +618,8 @@ impl Connection {
                 | ReplyFormat::Shares
                 | ReplyFormat::Resume
                 | ReplyFormat::IdleCause
-                | ReplyFormat::Resources => Frame::from_line_negotiated_with_format(&line)?,
+                | ReplyFormat::Resources
+                | ReplyFormat::Drain => Frame::from_line_negotiated_with_format(&line)?,
             };
             match frame {
                 Frame::Response(response) if response.id == id => return Ok((response, actual)),
