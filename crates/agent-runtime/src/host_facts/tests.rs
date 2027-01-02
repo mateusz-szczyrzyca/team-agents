@@ -1147,34 +1147,102 @@ fn install(test_lock: TestLockFacts) -> agent_core::hostctl::HostInstallFacts {
     }
 }
 
-/// A helper command that prints far more than the cap keeps comes back as its reason, not whole: a
-/// surprising writer must not fill the report's memory with its output.
+/// A helper that prints far more than the cap keeps on its standard output comes back as the cap's
+/// reason, not whole: a surprising writer must not fill the report's memory with its output.
 #[tokio::test]
 async fn a_helper_that_prints_over_the_cap_is_rejected() {
     // 256 KiB, well over the helper's bound.
     let script = "dd if=/dev/zero bs=1024 count=256 2>/dev/null | tr '\\0' 'a'";
-    let result = run_bounded("sh", &["-c", script], 10).await;
-    assert!(
-        result.is_err(),
-        "output past the helper's byte cap must be rejected, not returned whole"
+    let reason = run_bounded("sh", &["-c", script], 10)
+        .await
+        .expect_err("output past the helper's byte cap must be rejected, not returned whole");
+    assert_eq!(
+        reason, "sh printed more than 65536 bytes",
+        "the reason must name the helper and the cap it passed, not some other failure"
     );
 }
 
-/// A helper that runs past its bound is killed with its whole process group: a background process
-/// it started behind itself does not outlive it and does not run.
+/// A helper that overflows its standard error while exiting zero is rejected the same way: the cap
+/// covers both streams, so a quiet stdout is not a way past it.
+#[tokio::test]
+async fn a_helper_that_overflows_stderr_is_rejected() {
+    // 256 KiB to stderr, nothing to stdout, exit zero.
+    let script = "dd if=/dev/zero bs=1024 count=256 2>/dev/null | tr '\\0' 'a' 1>&2";
+    let reason = run_bounded("sh", &["-c", script], 10)
+        .await
+        .expect_err("output past the helper's byte cap on stderr must be rejected too");
+    assert_eq!(
+        reason, "sh printed more than 65536 bytes",
+        "the reason must name the helper and the cap it passed, not some other failure"
+    );
+}
+
+/// A helper that runs past its bound is killed with its whole process group: a descendant it started
+/// behind itself is killed with it, not left running past its leader.
 #[tokio::test]
 async fn a_helper_over_its_bound_is_killed_with_its_process_group() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let sentinel = dir.path().join("survived");
-    // The background `sh` writes the sentinel a second after the leader's bound: only a kill of the
-    // whole group, not just of the leader, reaches it.
-    let script = format!("( sleep 2; : > '{}' ) & sleep 30", sentinel.display());
-    let result = run_bounded("sh", &["-c", script.as_str()], 1).await;
-    assert!(result.is_err(), "a helper past its bound must come back as its reason");
-    // Long enough for a surviving background process to write the sentinel.
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    let pidfile = dir.path().join("descendant.pid");
+    // The descendant records its own pid at once and then sleeps far past the leader's bound and far
+    // past the wait below: a kill of the leader alone leaves it running, so its pid is the evidence
+    // this test watches.
+    let script = format!("sleep 120 & printf '%s' \"$!\" > '{}'; sleep 120", pidfile.display());
+    let reason = run_bounded("sh", &["-c", script.as_str()], 1)
+        .await
+        .expect_err("a helper past its bound must come back as its reason");
+    assert_eq!(reason, "sh took more than 1 seconds");
+    let pid = read_pid(&pidfile);
+    // Wait for the descendant to end — gone, or a zombie until its killed parent is reaped — instead
+    // of for a fixed time: one that survived sleeps far past this wait and never ends within it.
     assert!(
-        !sentinel.exists(),
-        "the background process of a timed-out helper must be killed with it"
+        wait_until_ended(pid, Duration::from_secs(20)),
+        "the descendant {pid} of a timed-out helper must be killed with its whole group"
     );
+}
+
+/// The pid a helper wrote to `path`. The helper writes it at once, but the file may lag on a loaded
+/// host, so the read is retried with a bound.
+fn read_pid(path: &Path) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse()
+        {
+            return pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the helper wrote no pid to {}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether `pid` is still running: `/proc/<pid>` exists and its state is neither `Z` (it ended and
+/// waits to be reaped) nor absent.
+fn is_running(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .and_then(|state| state.chars().next())
+            .is_some_and(|state| state != 'Z'),
+        Err(_) => false,
+    }
+}
+
+/// Waits, bounded by `patience`, for `pid` to stop running: the descendant of a killed group ends at
+/// once, while one that survived keeps the whole `sleep` it was given.
+fn wait_until_ended(pid: u32, patience: Duration) -> bool {
+    let deadline = Instant::now() + patience;
+    loop {
+        if !is_running(pid) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
