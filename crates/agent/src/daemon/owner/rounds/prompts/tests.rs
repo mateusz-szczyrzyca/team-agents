@@ -1000,6 +1000,16 @@ async fn an_unsplit_review_has_no_part_section() {
 }
 
 #[tokio::test]
+async fn a_review_without_a_kept_tip_is_told_its_worktree_head() {
+    let rig = ReviewAnswersRig::new(false);
+    let head = git_in(&rig.worktree).rev_parse(&Revision::Head).await.unwrap();
+
+    let text = rig.request().await;
+
+    assert!(text.contains(&format!("Its head is the commit `{head}`")), "{text}");
+}
+
+#[tokio::test]
 async fn the_second_opinion_of_a_part_carries_the_part() {
     use crate::fixtures::{task, team_id};
     use agent_core::review_findings::{Finding, Severity};

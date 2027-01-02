@@ -1502,6 +1502,10 @@ mod item_description_tests;
 mod item_branch_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/reviewer_head.rs"]
+mod reviewer_head_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/finished_pick.rs"]
 mod finished_pick_tests;
 
