@@ -958,3 +958,150 @@ async fn the_client_without_a_host_credential_fails_naming_what_is_missing() -> 
     );
     Ok(())
 }
+
+/// The origin the live failure path tests pin, an invented `example.com` URL.
+const LIVE_ORIGIN: &str = "https://example.com/you/team-agents.git";
+
+/// The fake `podman` that prints the `:latest` and `main-abc1234` tags.
+const PODMAN_MAIN: &str = r#"#!/bin/sh
+echo '["localhost/team-agents:latest","localhost/team-agents:main-abc1234"]'
+"#;
+
+/// The fake `git` that prints `def5678` for `refs/heads/main`.
+const GIT_MAIN: &str = r#"#!/bin/sh
+printf 'def5678\trefs/heads/main\n'
+"#;
+
+/// Starts the fixture's host service with `origin` (or none when it is `None`), the given fake `podman` and
+/// `git` bodies, and answers one host request. The test lock is free, like `live_reply`.
+async fn live_reply_with(
+    fixture: &mut Fixture,
+    origin: Option<&str>,
+    podman_body: &str,
+    git_body: &str,
+) -> Result<HostReply, TestError> {
+    let mut config = configuration(&fixture.root.join("service"), &fixture.home);
+    if let Some(origin) = origin {
+        config.push_str(&format!("origin = {origin:?}\n"));
+    }
+    std::fs::write(fixture.root.join("hostctl.toml"), config)?;
+    write_program(&fixture.root.join("bin"), "podman", podman_body)?;
+    write_program(&fixture.root.join("bin"), "git", git_body)?;
+    let procfs = fixture.procfs.to_string_lossy().into_owned();
+    let statvfs = fixture.root.join("statvfs-target");
+    std::fs::create_dir_all(&statvfs)?;
+    let lock = fixture.root.join("no-test-lock");
+    let mut service = start_service_with(
+        fixture,
+        &[
+            ("AGENT_HOSTCTL_PROCFS", procfs),
+            ("AGENT_HOSTCTL_SAMPLE_SECONDS", "0".to_owned()),
+            ("AGENT_HOSTCTL_STATVFS_PATH", statvfs.to_string_lossy().into_owned()),
+            ("TEST_LOCK_FILE", lock.to_string_lossy().into_owned()),
+        ],
+    )
+    .await?;
+    let reply = ask_long(&fixture.socket, &host_request(fixture).await?).await?;
+    service.start_kill()?;
+    timeout(IO_TIMEOUT, service.wait()).await??;
+    Ok(reply)
+}
+
+#[tokio::test]
+async fn live_says_not_readable_when_podman_fails() -> Result<(), TestError> {
+    let mut fixture = fixture()?;
+    let reply = live_reply_with(&mut fixture, Some(LIVE_ORIGIN), "#!/bin/sh\nexit 1\n", GIT_MAIN).await?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert!(
+        line_starting_with(&reply.text, "live not readable (podman failed) · origin/main def5678").is_some(),
+        "{}",
+        reply.text
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_says_not_readable_when_podman_prints_no_json() -> Result<(), TestError> {
+    let mut fixture = fixture()?;
+    let reply = live_reply_with(&mut fixture, Some(LIVE_ORIGIN), "#!/bin/sh\necho not-json\n", GIT_MAIN).await?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    let line = line_starting_with(
+        &reply.text,
+        "live not readable (podman image inspect printed no list of tags:",
+    )
+    .expect("the live line names the missing tag list");
+    assert!(line.ends_with("· origin/main def5678"), "{line}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_says_not_readable_when_the_image_has_no_main_tag() -> Result<(), TestError> {
+    let mut fixture = fixture()?;
+    let reply = live_reply_with(
+        &mut fixture,
+        Some(LIVE_ORIGIN),
+        "#!/bin/sh\necho '[\"localhost/team-agents:latest\"]'\n",
+        GIT_MAIN,
+    )
+    .await?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert!(
+        line_starting_with(
+            &reply.text,
+            "live not readable (the image localhost/team-agents:latest has no main-<sha> tag) · origin/main def5678"
+        )
+        .is_some(),
+        "{}",
+        reply.text
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_says_not_readable_when_git_fails() -> Result<(), TestError> {
+    let mut fixture = fixture()?;
+    let reply = live_reply_with(&mut fixture, Some(LIVE_ORIGIN), PODMAN_MAIN, "#!/bin/sh\nexit 1\n").await?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert!(
+        line_starting_with(&reply.text, "live main-abc1234 · origin/main not readable (git failed)").is_some(),
+        "{}",
+        reply.text
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_says_not_readable_when_git_prints_no_main_ref() -> Result<(), TestError> {
+    let mut fixture = fixture()?;
+    let reply = live_reply_with(
+        &mut fixture,
+        Some(LIVE_ORIGIN),
+        PODMAN_MAIN,
+        "#!/bin/sh\nprintf 'def5678\\trefs/heads/other\\n'\n",
+    )
+    .await?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert!(
+        line_starting_with(
+            &reply.text,
+            "live main-abc1234 · origin/main not readable (git ls-remote printed no refs/heads/main)"
+        )
+        .is_some(),
+        "{}",
+        reply.text
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_says_origin_not_set_without_an_origin() -> Result<(), TestError> {
+    let mut fixture = fixture()?;
+    let reply = live_reply_with(&mut fixture, None, PODMAN_MAIN, GIT_MAIN).await?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert!(
+        line_starting_with(&reply.text, "live main-abc1234 · origin not set").is_some(),
+        "{}",
+        reply.text
+    );
+    Ok(())
+}
