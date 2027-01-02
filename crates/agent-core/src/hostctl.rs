@@ -410,6 +410,11 @@ pub enum HostRequest {
     /// Rebuilds the image from `origin/main` and restarts the daemon on it. It takes no values: the origin, the image and
     /// the build command are the configuration's.
     Rebuild {
+        /// Whether the restart after the build waits for the blockers; `force` is refused unless the configuration
+        /// allows it. A waiting rebuild is written without it, as before the field existed, so a service of an older
+        /// version, which refuses unknown fields, still reads it.
+        #[serde(default, skip_serializing_if = "RestartMode::is_wait")]
+        mode: RestartMode,
         /// Who asks, as free text: the service logs it and notifies the human with it.
         #[serde(default)]
         from: String,
@@ -433,6 +438,14 @@ pub enum RestartMode {
     Force,
 }
 
+impl RestartMode {
+    /// Whether this is [`RestartMode::Wait`], the default, which a request leaves out when it is written.
+    #[must_use]
+    pub fn is_wait(&self) -> bool {
+        *self == Self::Wait
+    }
+}
+
 impl HostRequest {
     /// The verb of this request.
     #[must_use]
@@ -453,7 +466,7 @@ impl HostRequest {
             Self::Status { from }
             | Self::Notify { from, .. }
             | Self::Restart { from, .. }
-            | Self::Rebuild { from }
+            | Self::Rebuild { from, .. }
             | Self::Host { from } => from,
         }
     }

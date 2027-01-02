@@ -722,3 +722,55 @@ fn a_configuration_with_the_removed_clone_key_loads_without_an_origin() {
     );
     assert_eq!(config.ignored_clone(), Some("/home/you/team-agents"));
 }
+
+#[test]
+fn a_rebuild_request_without_a_mode_waits_for_the_blockers() {
+    let request: HostRequest =
+        serde_json::from_str(r#"{"verb":"rebuild","from":"tester"}"#).expect("a rebuild request");
+
+    assert!(matches!(
+        request,
+        HostRequest::Rebuild {
+            mode: RestartMode::Wait,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_rebuild_request_reads_its_forced_mode() {
+    let request: HostRequest =
+        serde_json::from_str(r#"{"verb":"rebuild","mode":"force","from":"tester"}"#).expect("a forced rebuild");
+
+    assert!(matches!(
+        request,
+        HostRequest::Rebuild {
+            mode: RestartMode::Force,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_waiting_rebuild_is_written_without_a_mode_so_an_older_service_reads_it() {
+    let request = HostRequest::Rebuild {
+        mode: RestartMode::Wait,
+        from: "tester".to_owned(),
+    };
+
+    let line = serde_json::to_string(&request).expect("a rebuild request is written");
+
+    assert_eq!(line, r#"{"verb":"rebuild","from":"tester"}"#);
+}
+
+#[test]
+fn a_forced_rebuild_is_written_with_its_mode() {
+    let request = HostRequest::Rebuild {
+        mode: RestartMode::Force,
+        from: "tester".to_owned(),
+    };
+
+    let line = serde_json::to_string(&request).expect("a rebuild request is written");
+
+    assert_eq!(line, r#"{"verb":"rebuild","mode":"force","from":"tester"}"#);
+}
