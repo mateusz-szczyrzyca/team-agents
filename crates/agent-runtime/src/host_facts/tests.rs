@@ -80,7 +80,7 @@ async fn the_memory_facts_come_from_meminfo() {
         "meminfo",
         "MemTotal:        65720320 kB\nMemAvailable:    22385000 kB\nSwapTotal:         4194304 kB\nSwapFree:          4194304 kB\n",
     );
-    let gib = 1024.0 * 1024.0;
+    let gib = 1024.0 * 1024.0 * 1024.0;
     assert_eq!(
         memory_facts(dir.path()).await.expect("the memory facts are read"),
         MemoryFacts {
@@ -124,15 +124,20 @@ async fn the_disk_facts_come_from_the_statvfs_provider() {
     let size = 250_000_000.0 * 4096.0 / gib;
     assert_eq!(
         disk_facts(home.path(), statvfs).await.expect("the disk facts are read"),
-        DiskFacts { free_gib: free, size_gib: size, used_percent: 50.0 }
+        DiskFacts {
+            free_gib: free,
+            size_gib: size,
+            used_percent: 50.0
+        }
     );
 }
 
 #[tokio::test]
 async fn a_failed_statvfs_names_the_filesystem_of_the_home() {
     let home = tempfile::tempdir().expect("temp dir");
-    let statvfs: Arc<dyn StatvfsProvider> =
-        Arc::new(|_: &Path| Err(rustix::io::Errno::NOENT));
-    let error = disk_facts(home.path(), statvfs).await.expect_err("the filesystem is unreadable");
+    let statvfs: Arc<dyn StatvfsProvider> = Arc::new(|_: &Path| Err(rustix::io::Errno::NOENT));
+    let error = disk_facts(home.path(), statvfs)
+        .await
+        .expect_err("the filesystem is unreadable");
     assert!(error.contains("statvfs"), "the reason names the source: {error}");
 }
