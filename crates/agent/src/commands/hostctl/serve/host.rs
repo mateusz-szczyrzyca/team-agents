@@ -57,7 +57,7 @@ pub(super) async fn carry_out(service: &Service) -> Carried {
     // reason, so the section is readable when at least one half was read, not from the outer `Result`.
     // The other two install sections are `Err` exactly when they could not be read.
     let live_readable = match &install.live {
-        Ok(live) => live.running.is_ok(),
+        Ok(live) => live.running.is_ok() || matches!(live.origin, Some(Ok(_))),
         Err(_) => false,
     };
     let outcome = if facts.load.is_err()
@@ -66,6 +66,8 @@ pub(super) async fn carry_out(service: &Service) -> Carried {
         && facts.disk.is_err()
         && services_unreadable
         && !live_readable
+        && install.test_lock.is_err()
+        && install.sizes.is_err()
     {
         // No section of the report could be read: the report names the reasons and nothing else.
         HostOutcome::Failed
