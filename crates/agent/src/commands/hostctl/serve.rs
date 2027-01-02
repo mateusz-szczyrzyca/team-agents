@@ -402,12 +402,15 @@ pub(crate) enum SampleValueError {
 /// [`SampleValueError`] when the variable is set and its value is not a whole number of seconds.
 pub(crate) fn sample_window(seconds: Option<&std::ffi::OsStr>) -> Result<Option<Duration>, SampleValueError> {
     let Some(seconds) = seconds else { return Ok(None) };
+    // The displayed value is the error's text and no data the service keeps: a byte that is no text shows as the
+    // replacement character, and the variable carries no secret.
     let value = seconds.to_string_lossy().into_owned();
-    // The stub of the RED commit: the lossy text is parsed, so a value that is no text is answered as one failed
-    // count of its replacement text; the GREEN commit retypes the text loss.
-    match value.parse::<u64>() {
-        Ok(count) => Ok(Some(Duration::from_secs(count))),
-        Err(source) => Err(SampleValueError::NotCount { value, source }),
+    match seconds.to_str() {
+        None => Err(SampleValueError::NotText { value }),
+        Some(text) => match text.parse::<u64>() {
+            Ok(count) => Ok(Some(Duration::from_secs(count))),
+            Err(source) => Err(SampleValueError::NotCount { value, source }),
+        },
     }
 }
 
