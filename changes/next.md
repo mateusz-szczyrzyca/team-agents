@@ -1,2 +1,0 @@
-### Bug fixes
-- [agent] A rebuild that starts over because main moved keeps the deadline of its first wait, so it holds the host helper at most `wait_minutes`, not that many minutes for each start-over.
