@@ -347,7 +347,7 @@ async fn the_top_cpu_processes_are_the_five_with_the_most_ticks() {
 async fn the_top_writers_come_from_write_bytes() {
     let dir = tempfile::tempdir().expect("temp dir");
     let root = dir.path().to_path_buf();
-    // Two tie by pid (24 before 12), one is a fast writer of exactly 12.345 MB/s.
+    // Two tie by pid (12 before 24), one is a fast writer of exactly 12.345 MB/s.
     write_pid(dir.path(), 24, "twice", 0, 0, 9_000_000, None);
     write_pid(dir.path(), 12, "once", 0, 0, 9_000_000, None);
     write_pid(dir.path(), 50, "fast", 0, 0, 8_000_000, None);
@@ -731,7 +731,7 @@ async fn a_process_that_appears_in_the_window_is_left_out() {
             std::fs::write(new_dir.join("comm"), "new\n").expect("comm is written");
             std::fs::write(
                 new_dir.join("stat"),
-                "71 (new) R 1 1 1 1 1 0 1 1 1 1 900 0 0 0 0 0 0 0\n",
+                "71 (new) R 1 1 1 1 1 0 1 1 1 1 900 0 0 0 0 0 0 0 400\n",
             )
             .expect("stat is written");
             std::fs::write(new_dir.join("io"), "write_bytes: 7000000\n").expect("io is written");
