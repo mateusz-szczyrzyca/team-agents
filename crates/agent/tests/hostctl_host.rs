@@ -790,6 +790,75 @@ async fn the_report_is_failed_when_no_section_is_readable() -> Result<(), TestEr
 }
 
 #[tokio::test]
+async fn a_report_is_done_when_only_the_live_section_is_readable() -> Result<(), TestError> {
+    let mut fixture = fixture()?;
+    let procfs = fixture.root.join("empty-procfs");
+    std::fs::create_dir_all(&procfs)?;
+    // The fake systemctl fails, so no configured unit is readable and the services section is unreadable.
+    let bin = fixture.root.join("bin");
+    std::fs::write(
+        bin.join("systemctl"),
+        format!(
+            "#!/bin/sh\necho \"$@\" >> '{log}'\necho 'cannot open /home/pilot-secret' >&2\nexit 1\n",
+            log = fixture.systemctl_log.to_string_lossy(),
+        ),
+    )?;
+    std::fs::set_permissions(bin.join("systemctl"), std::fs::Permissions::from_mode(0o755))?;
+    // The live section is the one readable section: the fake podman names a `main-abc1234` tag and the
+    // configuration names no origin.
+    write_program(&bin, "podman", PODMAN_MAIN)?;
+    // The test lock is a directory, which cannot be read as a file, so that section is unreadable too.
+    let lock = fixture.root.join("lock-directory");
+    std::fs::create_dir_all(&lock)?;
+    // `verify/` is a file, not a directory, so the sizes walk fails and that section is unreadable too.
+    std::fs::write(fixture.home.join("verify"), b"not a directory")?;
+    // The statvfs target never exists, so the disk section fails through the real provider.
+    let statvfs_target = fixture.root.join("statvfs-target-never-created");
+    let service = start_service_with(
+        &mut fixture,
+        &[
+            ("AGENT_HOSTCTL_PROCFS", procfs.to_string_lossy().into_owned()),
+            ("AGENT_HOSTCTL_SAMPLE_SECONDS", "0".to_owned()),
+            (
+                "AGENT_HOSTCTL_STATVFS_PATH",
+                statvfs_target.to_string_lossy().into_owned(),
+            ),
+            ("TEST_LOCK_FILE", lock.to_string_lossy().into_owned()),
+        ],
+    )
+    .await?;
+    let request = host_request(&fixture).await;
+    let reply = match request {
+        Ok(request) => ask_long(&fixture.socket, &request).await,
+        Err(error) => Err(error),
+    };
+    let reply = stop_service(service, reply).await?;
+
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert!(
+        line_starting_with(&reply.text, "live main-abc1234 · origin not set").is_some(),
+        "{}",
+        reply.text
+    );
+    assert!(
+        line_starting_with(&reply.text, "load: not readable").is_some(),
+        "{}",
+        reply.text
+    );
+    assert!(
+        line_starting_with(&reply.text, "test lock: not readable").is_some(),
+        "{}",
+        reply.text
+    );
+    assert!(
+        line_starting_with(&reply.text, "sizes: not readable").is_some(),
+        "{}",
+        reply.text
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_client_prints_the_report_and_exits_zero_when_done() -> Result<(), TestError> {
     let mut fixture = fixture()?;
     let procfs = fixture.root.join("procfs");
