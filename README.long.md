@@ -1321,6 +1321,9 @@ each one does.
 - `rebuild` fetches `main` of the pinned `origin` into a private mirror, builds the image from an export of that commit,
   tags it `latest` (the old one becomes `previous`), restarts the daemon and prunes old images. See
   [`agent hostctl rebuild`](#agent-hostctl-rebuild).
+- `host` shows the host to a supervisor or the human: the load, the CPU split (busy, idle, waiting on disk), the memory
+  and swap, the free disk of the `AGENTS_HOME` filesystem, and whether the daemon's services run. It reads only, it
+  takes no slot, and it is answered while a rebuild waits. See [`agent hostctl host`](#agent-hostctl-host).
 
 ### Security model
 
@@ -2704,6 +2707,37 @@ The client waits for the answer for the configured `wait_minutes` plus ten minut
 While a rebuild waits for the blockers, the service asks origin once a minute whether `origin/main` moved; when it did, the rebuild starts over with the newer commit: fetch, export, build, tags, restart. A prune that fails is reported in the reply, and the rebuild is `done`: the new image is in place already. There is no `--force`; a rebuild waits for the blockers as a restart does. A rebuild counts against `restarts_per_hour` and is refused before its build when the hour is full.
 
 The reply is `done`, `refused` or `failed`, and the client exits `0`, `75` and `1` for them. The rebuild is logged in `hostctl.log` as a restart is, and the human is notified with a notice titled `hostctl rebuild: <outcome>`. The rollback is in [the host helper](#the-host-helper).
+
+### `agent hostctl host`
+
+`agent hostctl host --config FILE [--socket PATH]` prints the host report the service gathers; it changes nothing on the
+host. A human uses the host token (`AGENTS_HOME/hostctl.token`), a supervisor its own credential through
+`AGENT_SUPERVISOR_DIR`. The exit status is `0` for `done`, `75` for `refused` and `1` for `failed`. The answer's text, at
+most 4096 bytes (a section that would push it over is cut with `… (cut at 4096 bytes)`), has these sections, in this
+order:
+
+- `load: 1m <a> 5m <b> 15m <c> · cpus <n>`
+- `cpu over 1 s: busy <u>% · idle <i>% · waiting on disk <w>% · blocked on disk <d> processes` — two reads of
+  `/proc/stat` one second apart.
+- `memory: <used> of <total> GiB used, <available> GiB available · swap <used> of <total> GiB used`
+- `disk: <free> GiB free of <size> GiB (<pct>% used) on the filesystem of AGENTS_HOME`
+- `services:` one line per unit of `hostctl.toml`'s `units` (`<unit> <ActiveState> since <time>`, from
+  `systemctl --user show` with fixed arguments and a 10-second bound), then
+  `agent-hostctl: this service, agent <version>, up since <time>`.
+
+A fact that cannot be read prints `<section>: not readable (<reason>)`; the rest still prints. The report answers
+without the service-wide slot: it is sent while a restart or a rebuild waits, and only one `host` runs at a time — a
+second one while the first gathers is `refused` (`refused: a host request is running; ask again when it is done`,
+exit `75`). A supervisor's host report is written to the room as a host action with the report as its detail; a
+human's is not. Compatibility: an older host service answers `host` as an unknown verb (`failed`) — upgrade the host
+binary first; and a new host service writes its room audit for a supervisor's `host` request with the `host` verb, which
+an older daemon refuses — a supervisor's `host` audit in the room is lost until the daemon is upgraded too. The report
+of a spawned service can read a fake procfs root, sample window and statvfs target instead of the living ones, through
+`AGENT_HOSTCTL_PROCFS`, `AGENT_HOSTCTL_SAMPLE_SECONDS` and `AGENT_HOSTCTL_STATVFS_PATH`, which `run` reads once at
+boot and the tests set; they are meant for the tests of a spawned service, and a live service has none of them set. A
+`AGENT_HOSTCTL_SAMPLE_SECONDS` that is set but not a whole number of seconds stops the service with a named error
+instead of a silent fallback to the live one second. When a human runs it and no host token exists yet (the
+service has not written `hostctl.token`), the command fails with exit `1` and names what is missing.
 
 ### Snapshots, restarts and disk
 
