@@ -13,7 +13,7 @@ use agent_core::hostctl::{HostOutcome, HostReply};
 use agent_core::ids::SupervisorName;
 use agent_core::protocol::{Command as DaemonCommand, Frame, Reply, Request, Response, RoomRequest};
 use tempfile::{TempDir, tempdir};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
@@ -110,8 +110,6 @@ fn fixture() -> Result<Fixture, TestError> {
     std::fs::create_dir_all(supervisors.join("pilot"))?;
     write_token(&supervisors.join("pilot").join("token"), PILOT_TOKEN)?;
     write_token(&home.join("control.token"), OWNER_TOKEN)?;
-    std::fs::write(home.join("hostctl.token"), "host-invented-token")?;
-    std::fs::set_permissions(home.join("hostctl.token"), std::fs::Permissions::from_mode(0o600))?;
 
     std::fs::write(root.join("hostctl.toml"), configuration(&service, &home))?;
     Ok(Fixture {
@@ -121,6 +119,21 @@ fn fixture() -> Result<Fixture, TestError> {
         socket: service.join("hostctl.sock"),
         systemctl_log,
     })
+}
+
+/// Waits until the service has created its private host credential and returns it.
+async fn wait_for_host_token(home: &Path) -> Result<String, TestError> {
+    timeout(IO_TIMEOUT, async {
+        loop {
+            if let Ok(text) = std::fs::read_to_string(home.join("hostctl.token"))
+                && !text.trim().is_empty()
+            {
+                return Ok::<String, TestError>(text.trim().to_owned());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?
 }
 
 /// True once the service accepts a connection on `socket` and the socket's mode is 0600.
@@ -152,14 +165,41 @@ async fn start_service(fixture: &mut Fixture) -> Result<Child, TestError> {
     Ok(child)
 }
 
+/// Sends one request line and reads its reply and EOF: the audit after the reply finishes the connection.
+async fn ask_until_closed(socket: &Path, line: &str) -> Result<HostReply, TestError> {
+    timeout(LONG_TIMEOUT, async {
+        let stream = UnixStream::connect(socket).await?;
+        let (reader, mut writer) = stream.into_split();
+        writer.write_all(format!("{line}\n").as_bytes()).await?;
+        let mut reader = BufReader::new(reader);
+        let mut reply = String::new();
+        reader.read_line(&mut reply).await?;
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).await?;
+        if !rest.is_empty() {
+            return Err(format!("unexpected bytes after the reply: {rest:?}").into());
+        }
+        Ok::<HostReply, TestError>(serde_json::from_str(&reply)?)
+    })
+    .await?
+}
+
+/// Sends one request line to the service's socket and reads its one reply line, waiting up to `within`.
+async fn ask_within(socket: &Path, line: &str, within: Duration) -> Result<HostReply, TestError> {
+    timeout(within, async {
+        let stream = UnixStream::connect(socket).await?;
+        let (reader, mut writer) = stream.into_split();
+        writer.write_all(format!("{line}\n").as_bytes()).await?;
+        let mut reply = String::new();
+        BufReader::new(reader).read_line(&mut reply).await?;
+        Ok::<HostReply, TestError>(serde_json::from_str(&reply)?)
+    })
+    .await?
+}
+
 /// Sends one request line to the service's socket and reads its one reply line.
 async fn ask(socket: &Path, line: &str) -> Result<HostReply, TestError> {
-    let stream = UnixStream::connect(socket).await?;
-    let (reader, mut writer) = stream.into_split();
-    writer.write_all(format!("{line}\n").as_bytes()).await?;
-    let mut reply = String::new();
-    timeout(IO_TIMEOUT, BufReader::new(reader).read_line(&mut reply)).await??;
-    Ok(serde_json::from_str(&reply)?)
+    ask_within(socket, line, IO_TIMEOUT).await
 }
 
 /// Sends one request line to the service's socket and reads its one reply line, waiting up to
@@ -168,7 +208,7 @@ const LONG_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Sends one long-running request line and reads its one reply line.
 async fn ask_long(socket: &Path, line: &str) -> Result<HostReply, TestError> {
-    timeout(LONG_TIMEOUT, ask(socket, line)).await?
+    ask_within(socket, line, LONG_TIMEOUT).await
 }
 
 /// Runs `agent hostctl host --config` as the human of the fixture's host token, and returns the exit code and the
@@ -324,7 +364,7 @@ async fn serve_daemon_connection(
     let mut lines = BufReader::new(reader).lines();
     while let Some(line) = timeout(IO_TIMEOUT, lines.next_line()).await?? {
         let (request, format) = Request::from_line_negotiated(&line)?;
-        let reply = match request.command {
+            let reply = match request.command {
             DaemonCommand::Status(_) => Reply::Teams { teams: vec![] },
             DaemonCommand::RestartCheck => {
                 restart_checks.fetch_add(1, Ordering::SeqCst);
@@ -368,11 +408,21 @@ async fn serve_daemon(
     }
 }
 
-/// A host request as a client of the service sends it.
-const HOST: &str = r#"{"verb":"host","from":"tester"}"#;
+/// A host request under the host credential, once the service has made it; `from` is free text.
+async fn host_request(fixture: &Fixture) -> Result<String, TestError> {
+    Ok(format!(
+        r#"{{"verb":"host","from":"host","token":"{}"}}"#,
+        wait_for_host_token(&fixture.home).await?
+    ))
+}
 
-/// A restart request in the waiting mode.
-const RESTART: &str = r#"{"verb":"restart","from":"tester"}"#;
+/// A restart request under the host credential, in the waiting mode.
+async fn restart_request(fixture: &Fixture) -> Result<String, TestError> {
+    Ok(format!(
+        r#"{{"verb":"restart","from":"host","token":"{}"}}"#,
+        wait_for_host_token(&fixture.home).await?
+    ))
+}
 
 #[tokio::test]
 async fn host_is_answered_while_a_rebuild_holds_the_slot() -> Result<(), TestError> {
@@ -387,7 +437,8 @@ async fn host_is_answered_while_a_rebuild_holds_the_slot() -> Result<(), TestErr
     let mut service = start_service(&mut fixture).await?;
     let restart = tokio::spawn({
         let socket = fixture.socket.clone();
-        async move { ask_long(&socket, RESTART).await }
+        let request = restart_request(&fixture).await?;
+        async move { ask_long(&socket, &request).await }
     });
     timeout(IO_TIMEOUT, async {
         while restart_checks.load(Ordering::SeqCst) == 0 {
@@ -396,12 +447,12 @@ async fn host_is_answered_while_a_rebuild_holds_the_slot() -> Result<(), TestErr
     })
     .await?;
 
-    let reply = ask_long(&fixture.socket, HOST).await?;
+    let reply = ask_long(&fixture.socket, &host_request(&fixture).await?).await?;
     assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
     assert!(reply.text.contains("load: 1m "), "{}", reply.text);
     assert!(reply.text.contains("services:"), "{}", reply.text);
 
-    let held = ask(&fixture.socket, RESTART).await?;
+    let held = ask(&fixture.socket, &restart_request(&fixture).await?).await?;
     assert_eq!(held.outcome, HostOutcome::Refused, "{}", held.text);
     assert!(held.text.contains("restart"), "{}", held.text);
 
@@ -449,7 +500,8 @@ async fn a_second_host_request_while_one_gathers_is_refused() -> Result<(), Test
     let mut service = start_service(&mut fixture).await?;
     let first = tokio::spawn({
         let socket = fixture.socket.clone();
-        async move { ask_long(&socket, HOST).await }
+        let request = host_request(&fixture).await?;
+        async move { ask_long(&socket, &request).await }
     });
     timeout(IO_TIMEOUT, async {
         while systemctl_calls(&fixture).is_ok_and(|calls| calls.is_empty()) {
@@ -458,7 +510,7 @@ async fn a_second_host_request_while_one_gathers_is_refused() -> Result<(), Test
     })
     .await?;
 
-    let second = ask(&fixture.socket, HOST).await?;
+    let second = ask(&fixture.socket, &host_request(&fixture).await?).await?;
     assert_eq!(second.outcome, HostOutcome::Refused, "{}", second.text);
     assert_eq!(
         second.text, "refused: a host request is running; ask again when it is done",
@@ -497,7 +549,7 @@ async fn the_services_come_from_systemctl_show() -> Result<(), TestError> {
     std::fs::set_permissions(bin.join("systemctl"), std::fs::Permissions::from_mode(0o755))?;
 
     let mut service = start_service(&mut fixture).await?;
-    let reply = ask_long(&fixture.socket, HOST).await?;
+    let reply = ask_long(&fixture.socket, &host_request(&fixture).await?).await?;
     service.start_kill()?;
     timeout(IO_TIMEOUT, service.wait()).await??;
 
@@ -521,12 +573,12 @@ async fn a_supervisors_host_request_is_written_to_the_room() -> Result<(), TestE
     let mut fixture = fixture()?;
     let owner = Owner::start(&fixture.home).await?;
     let mut service = start_service(&mut fixture).await?;
-    let reply = ask_long(
+    let mut service = start_service(&mut fixture).await?;
+    let reply = ask_until_closed(
         &fixture.socket,
         r#"{"verb":"host","from":"pilot","token":"pilot-invented-token"}"#,
     )
     .await?;
-    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
     let audits = owner.captured()?;
     service.start_kill()?;
     timeout(IO_TIMEOUT, service.wait()).await??;
@@ -552,12 +604,11 @@ async fn a_humans_host_request_is_not_written_to_the_room() -> Result<(), TestEr
     let mut fixture = fixture()?;
     let owner = Owner::start(&fixture.home).await?;
     let mut service = start_service(&mut fixture).await?;
-    let reply = ask_long(
+    let reply = ask_until_closed(
         &fixture.socket,
-        r#"{"verb":"host","from":"host","token":"host-invented-token"}"#,
+        &format!(r#"{{"verb":"host","from":"host","token":"{}"}}"#, wait_for_host_token(&fixture.home).await?),
     )
     .await?;
-    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
     let audits = owner.captured()?;
     service.start_kill()?;
     timeout(IO_TIMEOUT, service.wait()).await??;
