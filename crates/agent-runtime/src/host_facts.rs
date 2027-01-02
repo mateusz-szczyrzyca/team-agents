@@ -385,27 +385,27 @@ fn task_id_in(text: &str) -> Option<String> {
         if !text.is_char_boundary(start) {
             continue;
         }
-        if &window[..5] != b"task-" {
-            continue;
+        // `windows` hands out slices of the length `TASK_ID_LEN`, so the `get`s below only answer
+        // `None` when a length is entered wrong; the window is never indexed unchecked.
+        let digits = |from: usize, len: usize| -> bool {
+            window
+                .get(from..from + len)
+                .is_some_and(|marks| marks.iter().all(u8::is_ascii_digit))
+        };
+        let head = window.get(..5).is_some_and(|marks| marks == b"task-");
+        let dash = |at: usize| window.get(at).is_some_and(|mark| *mark == b'-');
+        let local = window.get(21..TASK_ID_LEN).is_some_and(|marks| {
+            marks
+                .iter()
+                .all(|mark| mark.is_ascii_lowercase() || mark.is_ascii_digit())
+        });
+        if head && digits(5, 8) && dash(13) && digits(14, 6) && dash(20) && local {
+            // The head, the digits and the local marks are all ASCII, so `from_utf8` cannot fail.
+            return std::str::from_utf8(window).ok().map(str::to_owned);
         }
-        if !window[5..13].iter().all(u8::is_ascii_digit) || window[13] != b'-' {
-            continue;
-        }
-        if !window[14..20].iter().all(u8::is_ascii_digit) || window[20] != b'-' {
-            continue;
-        }
-        if !window[21..25]
-            .iter()
-            .all(|mark| mark.is_ascii_lowercase() || mark.is_ascii_digit())
-        {
-            continue;
-        }
-        // The window above is exactly the checked slice of the text at the same range.
-        return Some(text[start..start + TASK_ID_LEN].to_owned());
     }
     None
 }
-
 /// One complete reading of a process's cpu and io files over a sample window.
 struct ProcessReading {
     /// `utime + stime`, in clock ticks.
@@ -429,8 +429,7 @@ async fn read_process(procfs: &Path, pid: u32) -> Option<ProcessReading> {
     // The first two fields are `<pid> (<comm>)`, and a comm itself may hold parens and spaces: the
     // numbered fields begin after the first `) `. State and the counters are before utime, so utime
     // sits at the 11th place and stime at the 12th, both after the single state field.
-    let closing = stat.find(") ")?;
-    let fields = stat[closing + 2..].split_whitespace().collect::<Vec<&str>>();
+    let fields = stat.split_once(") ")?.1.split_whitespace().collect::<Vec<&str>>();
     let utime = fields.get(11).and_then(|field| field.parse::<u64>().ok())?;
     let stime = fields.get(12).and_then(|field| field.parse::<u64>().ok())?;
     let io = crate::debug::machine::read_proc_string_bounded(&dir.join("io"), PROCFS_READ_LIMIT)
@@ -443,16 +442,12 @@ async fn read_process(procfs: &Path, pid: u32) -> Option<ProcessReading> {
     let comm = crate::debug::machine::read_proc_string_bounded(&dir.join("comm"), PROCFS_READ_LIMIT)
         .await
         .ok()?;
-    // A comm is at most 15 characters, but the line is cut at the report's bound anyway.
-    let comm_text = comm.trim();
+    // A comm is at most 15 characters in the kernel; the report's cut bound catches anything longer.
+    let comm_text = comm.trim().chars().take(15).collect();
     Some(ProcessReading {
         work_ticks: utime.saturating_add(stime),
         write_bytes,
-        comm: comm_text
-            .char_indices()
-            .nth(15)
-            .map_or(comm_text, |(cut, _)| &comm_text[..cut])
-            .to_owned(),
+        comm: comm_text,
         task: task_of(&dir).await,
     })
 }
@@ -461,15 +456,16 @@ async fn read_process(procfs: &Path, pid: u32) -> Option<ProcessReading> {
 /// its working directory; without a task when neither names one. An unreadable command line falls
 /// back to the working directory, which is the contracted order of the two sources.
 async fn task_of(dir: &Path) -> Option<String> {
-    if let Ok(cmdline) = crate::debug::machine::read_proc_string_bounded(&dir.join("cmdline"), PROCFS_READ_LIMIT).await
-    {
-        if let Some(task) = task_id_in(&cmdline) {
-            return Some(task);
-        }
+    let from_command_line = crate::debug::machine::read_proc_string_bounded(&dir.join("cmdline"), PROCFS_READ_LIMIT)
+        .await
+        .ok()
+        .and_then(|cmdline| task_id_in(&cmdline));
+    if let Some(task) = from_command_line {
+        return Some(task);
     }
+    // The cwd's target only counts after the command line did: the contracted order of the two.
     let cwd = tokio::fs::read_link(dir.join("cwd")).await.ok()?;
-    let target = cwd.to_string_lossy().into_owned();
-    task_id_in(&target)
+    task_id_in(&cwd.to_string_lossy())
 }
 
 /// Every process directory of `procfs`, each with its complete reading or the mark that it could not
@@ -493,6 +489,10 @@ async fn snapshot(procfs: &Path) -> Result<std::collections::BTreeMap<u32, Optio
 /// a `window` apart, their difference per process, the top five by cpu ticks and by bytes written
 /// (ties by pid) and how many processes were skipped because theirs could not be read. A process that
 /// appears or ends inside the window carries no comparable pair and is left out without an error.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the tick and byte counters are bounded procfs numbers, like the GiB casts of this module; no window of a report holds a value that loses a fraction that matters"
+)]
 pub(crate) async fn top_processes(
     procfs: &Path,
     ticks_per_second: std::num::NonZeroU64,
