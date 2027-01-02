@@ -279,7 +279,7 @@ pub(crate) async fn query_statvfs(
 }
 
 /// Bounded read of a procfs file up to `limit` bytes.
-async fn read_proc_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, MachineError> {
+pub(crate) async fn read_proc_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, MachineError> {
     let mut file = match tokio::fs::File::open(path).await {
         Ok(f) => f,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
