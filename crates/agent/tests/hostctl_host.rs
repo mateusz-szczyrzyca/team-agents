@@ -103,7 +103,7 @@ fn fixture() -> Result<Fixture, TestError> {
     )?;
     std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755))?;
 
-    std::fs::write(&home.join("agents.toml"), minimal_agents_toml())?;
+    std::fs::write(home.join("agents.toml"), minimal_agents_toml())?;
     let mut tokens = BTreeMap::new();
     tokens.insert("pilot".parse::<SupervisorName>()?, PILOT_TOKEN.to_owned());
     let supervisors = home.join("supervisors");
@@ -320,7 +320,7 @@ struct Owner {
 
 impl Owner {
     /// Starts the fake owner on the agents home's daemon socket.
-    async fn start(home: &Path) -> Result<Owner, TestError> {
+    fn start(home: &Path) -> Result<Owner, TestError> {
         let capture = Arc::new(Mutex::new(Vec::new()));
         let listener = UnixListener::bind(home.join("agent.sock"))?;
         let task = tokio::spawn(serve_owner(listener, Arc::clone(&capture)));
@@ -364,7 +364,7 @@ async fn serve_daemon_connection(
     let mut lines = BufReader::new(reader).lines();
     while let Some(line) = timeout(IO_TIMEOUT, lines.next_line()).await?? {
         let (request, format) = Request::from_line_negotiated(&line)?;
-            let reply = match request.command {
+        let reply = match request.command {
             DaemonCommand::Status(_) => Reply::Teams { teams: vec![] },
             DaemonCommand::RestartCheck => {
                 restart_checks.fetch_add(1, Ordering::SeqCst);
@@ -571,10 +571,9 @@ async fn the_services_come_from_systemctl_show() -> Result<(), TestError> {
 #[tokio::test]
 async fn a_supervisors_host_request_is_written_to_the_room() -> Result<(), TestError> {
     let mut fixture = fixture()?;
-    let owner = Owner::start(&fixture.home).await?;
+    let owner = Owner::start(&fixture.home)?;
     let mut service = start_service(&mut fixture).await?;
-    let mut service = start_service(&mut fixture).await?;
-    let reply = ask_until_closed(
+    ask_until_closed(
         &fixture.socket,
         r#"{"verb":"host","from":"pilot","token":"pilot-invented-token"}"#,
     )
@@ -602,11 +601,14 @@ async fn a_supervisors_host_request_is_written_to_the_room() -> Result<(), TestE
 #[tokio::test]
 async fn a_humans_host_request_is_not_written_to_the_room() -> Result<(), TestError> {
     let mut fixture = fixture()?;
-    let owner = Owner::start(&fixture.home).await?;
+    let owner = Owner::start(&fixture.home)?;
     let mut service = start_service(&mut fixture).await?;
     let reply = ask_until_closed(
         &fixture.socket,
-        &format!(r#"{{"verb":"host","from":"host","token":"{}"}}"#, wait_for_host_token(&fixture.home).await?),
+        &format!(
+            r#"{{"verb":"host","from":"host","token":"{}"}}"#,
+            wait_for_host_token(&fixture.home).await?
+        ),
     )
     .await?;
     let audits = owner.captured()?;
