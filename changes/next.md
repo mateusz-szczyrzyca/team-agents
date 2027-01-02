@@ -1,0 +1,2 @@
+### Bug fixes
+- [agent] [agent-core] A rebuild or restart that waits no longer waits for hours behind working teams: while it waits, the daemon starts no new run and wakes no one, the runs in flight end, and the restart comes at the first empty moment. Gates, stage checks and merges go on.

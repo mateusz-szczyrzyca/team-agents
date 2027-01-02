@@ -9,11 +9,6 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.527.0 · agent-core 0.441.0 — 02.01.2027 — PR #1374
-
-### Bug fixes
-- [agent] [agent-core] A rebuild or restart that waits no longer waits for hours behind working teams: while it waits, the daemon starts no new run and wakes no one, the runs in flight end, and the restart comes at the first empty moment. Gates, stage checks and merges go on.
-
 ## agent 0.526.0 · agent-core 0.440.0 · agent-runtime 0.333.0 — 02.01.2027 — PR #1361
 
 ### New features
