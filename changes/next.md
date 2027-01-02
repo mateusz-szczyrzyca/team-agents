@@ -1,0 +1,2 @@
+### New features
+- [agent] [agent-core] [agent-runtime] `agent hostctl host` also tells which commit runs live and whether `main` is ahead, who holds the machine's test lock and for how long, and the size of the build directories and of the history.
