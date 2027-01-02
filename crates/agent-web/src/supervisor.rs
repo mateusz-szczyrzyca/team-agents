@@ -371,30 +371,68 @@ fn render_choices(html: &mut Html, view: &View<'_>, entry: &RoomEntry) {
         return;
     }
     let request = room_request_id::fresh();
-    html.raw("<form id=\"").attr(&choice_slot_id(&entry.id)).raw(
+    choice_form(
+        html,
+        &ChoiceForm {
+            entry_id: &entry.id,
+            supervisor,
+            choices: &choices,
+            request: &request,
+            selected: None,
+            note: "",
+        },
+    );
+}
+
+/// Inputs for rendering a radio-button choice form under a supervisor's `Choose one:` entry.
+#[derive(Debug)]
+pub(crate) struct ChoiceForm<'a> {
+    /// Room entry id being answered.
+    pub(crate) entry_id: &'a RoomId,
+    /// Target supervisor named in `to`.
+    pub(crate) supervisor: &'a SupervisorName,
+    /// Parsed choice options to render as radio buttons.
+    pub(crate) choices: &'a agent_core::room::Choices,
+    /// Request id carried in the hidden `request` input.
+    pub(crate) request: &'a RoomRequestId,
+    /// Previously selected choice line (`<letter>) <text>`), pre-checked when re-rendering after failure.
+    pub(crate) selected: Option<&'a str>,
+    /// Previously entered optional note, preserved when re-rendering after failure.
+    pub(crate) note: &'a str,
+}
+
+/// Renders the radio-button choice form for a supervisor's `Choose one:` entry.
+pub(crate) fn choice_form(html: &mut Html, form: &ChoiceForm<'_>) {
+    html.raw("<form id=\"").attr(&choice_slot_id(form.entry_id)).raw(
         "\" class=\"choice-form\" method=\"post\" action=\"/supervisor/say\" \
              hx-post=\"/supervisor/say\" hx-swap=\"outerHTML\" hx-disabled-elt=\"find button\">",
     );
     html.raw("<input type=\"hidden\" name=\"to\" value=\"")
-        .attr(supervisor.as_str())
+        .attr(form.supervisor.as_str())
         .raw("\">");
     html.raw("<input type=\"hidden\" name=\"reply_to\" value=\"")
-        .attr(&entry.id.to_string())
+        .attr(&form.entry_id.to_string())
         .raw("\">");
     html.raw("<input type=\"hidden\" name=\"request\" value=\"")
-        .text(request.as_str())
+        .text(form.request.as_str())
         .raw("\">");
     html.raw("<fieldset><legend class=\"sr-only\">Choose one</legend>");
-    for choice in choices.items() {
+    for choice in form.choices.items() {
         let line = choice.line();
         html.raw("<label class=\"choice-option\"><input type=\"radio\" name=\"choice\" value=\"")
             .attr(&line)
-            .raw("\" required><span>")
-            .text(&line)
-            .raw("</span></label>");
+            .raw("\"");
+        if form.selected == Some(line.as_str()) {
+            html.raw(" checked");
+        }
+        html.raw(" required><span>").text(&line).raw("</span></label>");
     }
     html.raw("</fieldset>");
-    html.raw("<input type=\"text\" name=\"note\" placeholder=\"Optional note\" maxlength=\"4000\">");
+    html.raw("<input type=\"text\" name=\"note\"");
+    if !form.note.is_empty() {
+        html.raw(" value=\"").attr(form.note).raw("\"");
+    }
+    html.raw(" placeholder=\"Optional note\" maxlength=\"4000\">");
     html.raw("<button type=\"submit\">Send</button><span class=\"sending\">Sending…</span></form>");
 }
 

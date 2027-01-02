@@ -38,12 +38,17 @@ pub(crate) enum SayError {
 }
 
 /// Which Supervisor page form submitted the post.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FormKind {
     /// The main write form at the bottom of the room.
     Write,
     /// A one-click choice form under a supervisor's `Choose one:` message.
-    Choice,
+    Choice {
+        /// The selected choice line (`<letter>) <text>`), when submitted from the radio form.
+        selected: Option<String>,
+        /// The trimmed optional note submitted alongside the choice.
+        note: String,
+    },
 }
 
 /// The decoded fields of one filled write form.
@@ -81,7 +86,10 @@ impl SupervisorSay {
         };
         let (text, kind) = if let Some(raw) = fields.get("text") {
             let kind = if reply_to.is_some() {
-                FormKind::Choice
+                FormKind::Choice {
+                    selected: None,
+                    note: String::new(),
+                }
             } else {
                 FormKind::Write
             };
@@ -97,7 +105,13 @@ impl SupervisorSay {
             } else {
                 format!("{choice}\n\n{note}")
             };
-            (combined.try_into()?, FormKind::Choice)
+            (
+                combined.try_into()?,
+                FormKind::Choice {
+                    selected: Some(choice.to_owned()),
+                    note: note.to_owned(),
+                },
+            )
         } else {
             return Err(SayError::MissingText);
         };
