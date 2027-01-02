@@ -10,7 +10,7 @@ mod config;
 mod daemon_log;
 mod github_access;
 pub(crate) mod history;
-mod machine;
+pub(crate) mod machine;
 mod notifications;
 mod process_facts;
 #[cfg(test)]

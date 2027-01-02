@@ -26,6 +26,7 @@ pub mod git;
 pub mod github;
 pub mod harness_prompts;
 pub mod history;
+pub mod host_facts;
 pub mod notify;
 pub mod plan;
 pub mod pool_view;
