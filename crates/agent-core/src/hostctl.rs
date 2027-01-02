@@ -535,6 +535,40 @@ pub struct DiskFacts {
     pub used_percent: f64,
 }
 
+/// The five processes of the host that used the most CPU over the sample window, largest first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TopCpuProcess {
+    /// The program name, from `/proc/<pid>/comm`, trimmed.
+    pub comm: String,
+    /// CPU time over the window, in per cent of one processor, like `top`.
+    pub cpu_percent: f64,
+    /// The task the process works for, when its command line or working directory names one.
+    pub task: Option<String>,
+}
+
+/// The five processes of the host that wrote the most to disk over the sample window, largest first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TopDiskProcess {
+    /// The program name, from `/proc/<pid>/comm`, trimmed.
+    pub comm: String,
+    /// Bytes written over the window, in MB per second.
+    pub mb_written: f64,
+    /// The task the process works for, when its command line or working directory names one.
+    pub task: Option<String>,
+}
+
+/// The processes of the host that used the most CPU and wrote the most to disk over the sample window,
+/// and how many other processes could not be read and were skipped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TopProcesses {
+    /// The processes with the most CPU ticks, at most five and largest first.
+    pub cpu: Vec<TopCpuProcess>,
+    /// The processes that wrote the most bytes to disk, at most five and largest first.
+    pub disk: Vec<TopDiskProcess>,
+    /// How many processes were skipped because their stat, io or comm could not be read.
+    pub unreadable: u32,
+}
+
 /// The facts of the host, one [`Result`] per section: `Ok` is readable, `Err` names what could not be read.
 ///
 /// It is plain data on purpose: [`host_report`] turns it into the answer's text, and every value comes
@@ -551,6 +585,9 @@ pub struct HostFacts {
     pub disk: Result<DiskFacts, String>,
     /// One ready-to-print line per unit, `agent-hostctl` included, or why the services could not be read.
     pub services: Result<Vec<String>, String>,
+    /// The processes with the most CPU and disk writes over the same sample window, or why they could
+    /// not be read.
+    pub top: Result<TopProcesses, String>,
 }
 
 /// The answer's text is at most this many bytes: the room keeps it as a host action's detail, and that keeps more.
