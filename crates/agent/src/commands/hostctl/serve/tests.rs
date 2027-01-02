@@ -190,8 +190,19 @@ fn a_host_of_readable_process_facts_alone_is_done() {
         }),
     };
     // The process rankings were read, so the report still names something of the host.
-    assert_eq!(super::host::host_outcome(&facts, true), HostOutcome::Done);
+    assert_eq!(
+        super::host::host_outcome(&facts, super::host::ServiceFactsRead::Unreadable),
+        HostOutcome::Done
+    );
     // Unreadable process facts too: nothing of the host could be read.
     facts.top = Err("cannot scan the processes".to_owned());
-    assert_eq!(super::host::host_outcome(&facts, true), HostOutcome::Failed);
+    assert_eq!(
+        super::host::host_outcome(&facts, super::host::ServiceFactsRead::Unreadable),
+        HostOutcome::Failed
+    );
+    // A services section that was read counts as readable: the outcome is `Done` again.
+    assert_eq!(
+        super::host::host_outcome(&facts, super::host::ServiceFactsRead::Read),
+        HostOutcome::Done
+    );
 }
