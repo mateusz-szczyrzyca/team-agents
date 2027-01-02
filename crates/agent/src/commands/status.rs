@@ -402,6 +402,8 @@ struct Shown {
     target_running: bool,
     /// The state of each shared device; empty when the daemon declares none or told none.
     resources: Vec<ResourceStatus>,
+    /// The end of the restart drain the daemon told, when it told one; shown only while it has not passed.
+    drain_until: Option<Timestamp>,
 }
 
 /// Whether a status request negotiates the full status protocol (daemon versions and idle causes).
@@ -624,11 +626,12 @@ async fn listing_text(
     } else {
         None
     };
-    // The devices belong to the whole installation: a targeted status does not show them.
-    let resources = if is_targeted {
-        Vec::new()
+    // The devices and the restart drain belong to the whole installation: a targeted status does not show them.
+    let (resources, drain_until) = if is_targeted {
+        (Vec::new(), None)
     } else {
-        connection.request_resources(Client::Cli).await?
+        let resources = connection.request_resources(Client::Cli).await?;
+        (resources, connection.drain_until())
     };
     Ok(Shown {
         text: format!("{text}{}", told.unread()),
@@ -644,6 +647,7 @@ async fn listing_text(
         history: listing.history,
         target_running,
         resources,
+        drain_until,
     })
 }
 
@@ -741,6 +745,7 @@ async fn running_text(
         history: listing.history,
         target_running: false,
         resources: Vec::new(),
+        drain_until: None,
     })
 }
 
@@ -941,9 +946,23 @@ fn write_shown(out: &mut impl Write, prefix: &str, shown: &Shown, activity: &Act
         SecurityLevel::Normal => "",
         SecurityLevel::Strict => "security: strict\n",
     };
+    let draining = match shown.drain_until {
+        Some(until) => {
+            let now = Timestamp::now(&activity.clock).map_err(StatusError::Clock)?;
+            if until > now {
+                format!("draining for a restart until {}\n", activity.zone.clock_minute(until))
+            } else {
+                String::new()
+            }
+        }
+        None => String::new(),
+    };
     write(
         out,
-        &format!("{prefix}{security}{}{devices}{cli_runs}{refused}{pool}", shown.text),
+        &format!(
+            "{prefix}{security}{draining}{}{devices}{cli_runs}{refused}{pool}",
+            shown.text
+        ),
         shown.history.as_ref(),
         activity.disk_line().as_deref(),
     )
@@ -1029,20 +1048,27 @@ pub(crate) async fn status_json(
 async fn status_json_at(
     connection: &mut Connection,
     target: Option<Target>,
-    _now: Timestamp,
+    now: Timestamp,
     out: &mut impl Write,
 ) -> Result<(), StatusError> {
     let round = match &target {
         Some(Target::Round(round)) => Some(round.clone()),
         _ => None,
     };
+    let is_untargeted = target.is_none();
     let listing = teams(connection, target, VersionsQuery::Include).await?;
+    let drain_until = if is_untargeted {
+        connection.request_resources(Client::Cli).await?;
+        connection.drain_until().filter(|until| *until > now)
+    } else {
+        None
+    };
     let text = match round {
         Some(round) => {
             let detail = round_detail(connection, round).await?;
-            render_round_json(&listing.teams, &detail)?
+            render_round_json(&listing.teams, &detail, drain_until)?
         }
-        None => render_json(&listing.teams)?,
+        None => render_json_draining(&listing.teams, drain_until)?,
     };
     out.write_all(text.as_bytes()).map_err(StatusError::Output)?;
     out.flush().map_err(StatusError::Output)
@@ -1105,13 +1131,45 @@ pub(crate) fn render_json(teams: &[TeamSummary]) -> Result<String, StatusError> 
     Ok(text)
 }
 
-/// The teams as one JSON array and a newline, with the stage results of `detail`'s round added to that round's entry.
+/// The teams as one JSON array and a newline, each team object carrying `draining_until` while the restart drain is
+/// active; the array is the same as [`render_json`] without a drain.
+///
+/// # Errors
+/// [`StatusError::Json`] when the teams cannot be written as JSON.
+fn render_json_draining(teams: &[TeamSummary], drain_until: Option<Timestamp>) -> Result<String, StatusError> {
+    let Some(until) = drain_until else {
+        return render_json(teams);
+    };
+    let mut value = serde_json::to_value(teams).map_err(StatusError::Json)?;
+    insert_draining(&mut value, until)?;
+    let mut text = serde_json::to_string(&value).map_err(StatusError::Json)?;
+    text.push('\n');
+    Ok(text)
+}
+
+/// Adds `draining_until` to each team object of the JSON array `teams`.
+fn insert_draining(teams: &mut serde_json::Value, until: Timestamp) -> Result<(), StatusError> {
+    let until = serde_json::to_value(until).map_err(StatusError::Json)?;
+    for team in teams.as_array_mut().into_iter().flatten() {
+        if let Some(object) = team.as_object_mut() {
+            object.insert("draining_until".to_owned(), until.clone());
+        }
+    }
+    Ok(())
+}
+
+/// The teams as one JSON array and a newline, with the stage results of `detail`'s round added to that round's entry
+/// and `draining_until` on each team while the restart drain is active.
 ///
 /// # Errors
 /// [`StatusError::Json`] when the teams or stage results cannot be written as JSON.
-fn render_round_json(teams: &[TeamSummary], detail: &RoundDetail) -> Result<String, StatusError> {
+fn render_round_json(
+    teams: &[TeamSummary],
+    detail: &RoundDetail,
+    drain_until: Option<Timestamp>,
+) -> Result<String, StatusError> {
     if detail.stages.is_empty() {
-        return render_json(teams);
+        return render_json_draining(teams, drain_until);
     }
     let stages = serde_json::to_value(&detail.stages).map_err(StatusError::Json)?;
     let mut value = serde_json::to_value(teams).map_err(StatusError::Json)?;
@@ -1127,6 +1185,9 @@ fn render_round_json(teams: &[TeamSummary], detail: &RoundDetail) -> Result<Stri
                 object.insert("stages".to_owned(), stages.clone());
             }
         }
+    }
+    if let Some(until) = drain_until {
+        insert_draining(&mut value, until)?;
     }
     let mut text = serde_json::to_string(&value).map_err(StatusError::Json)?;
     text.push('\n');

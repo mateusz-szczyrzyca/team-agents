@@ -12,6 +12,7 @@ use agent_core::protocol::{
     Client, Command, EncodeError, Failure, Frame, MAX_FRAME_BYTES, Outcome, ProtocolError, Reply, ReplyFormat, Request,
     RequestId, ResourceStatus, Response, Versions,
 };
+use agent_core::state::Timestamp;
 use tokio::io::BufReader;
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
@@ -92,6 +93,22 @@ pub(crate) enum ClientError {
     Refused(Failure),
 }
 
+/// Whether `error` is how a daemon that does not know a request's protocol format refuses it.
+fn refused_format(error: &ClientError) -> bool {
+    matches!(
+        error,
+        ClientError::Closed
+            | ClientError::WrongAnswer {
+                found: RequestId(0),
+                ..
+            }
+            | ClientError::Refused(Failure {
+                kind: agent_core::protocol::FailureKind::Invalid,
+                ..
+            })
+    )
+}
+
 /// A connection to the daemon.
 #[derive(Debug)]
 pub(crate) struct Connection {
@@ -109,6 +126,8 @@ pub(crate) struct Connection {
     daemon_versions: Option<Versions>,
     /// The state of each shared device the latest response carried; empty when it carried none.
     resources: Vec<ResourceStatus>,
+    /// The end of the restart drain the latest response carried, when it carried one.
+    drain_until: Option<Timestamp>,
     /// Socket used for a single reconnect after a rejected read-only negotiation.
     socket: PathBuf,
     /// Negotiation result, cached for subsequent split-aware requests.
@@ -126,6 +145,11 @@ impl Connection {
     /// The versions of the daemon that answered the latest request, when that answer told them.
     pub(crate) fn daemon_versions(&self) -> Option<&Versions> {
         self.daemon_versions.as_ref()
+    }
+
+    /// The end of the restart drain the latest answer carried, when it carried one.
+    pub(crate) fn drain_until(&self) -> Option<Timestamp> {
+        self.drain_until
     }
 
     /// Connects to the daemon at `socket`.
@@ -180,6 +204,7 @@ impl Connection {
             split: None,
             daemon_versions: None,
             resources: Vec::new(),
+            drain_until: None,
             socket: socket.into_owned(),
             format: None,
             resume_format: None,
@@ -248,40 +273,51 @@ impl Connection {
         self.finish_status_request(client, command, format, probe_reply).await
     }
 
-    /// Asks for the state of the shared devices with a protocol-fourteen status request, sent after the answer of the
-    /// caller's own request. A daemon that refuses fourteen has no devices to tell: the answer is empty, the connection
-    /// is reopened, and the cached format is kept, since every request names its own format. Nothing is an error but a
-    /// failure that is not a refusal.
+    /// Asks for the state of the shared devices and the end of a restart drain with a protocol-fifteen status request.
+    /// A daemon that refuses fifteen is asked in protocol fourteen for the devices alone, and a daemon that refuses
+    /// fourteen too has no devices to tell: the answer is empty. The connection is reopened after a refusal, and the
+    /// cached format is kept, since every request names its own format. Nothing is an error but a failure that is not a
+    /// refusal.
     pub(crate) async fn request_resources(&mut self, client: Client) -> Result<Vec<ResourceStatus>, ClientError> {
         let command = Command::Status(agent_core::protocol::StatusRequest { target: None });
+        match self
+            .converse_format(
+                client.clone(),
+                command.clone(),
+                Some(REQUEST_TIMEOUT),
+                ReplyFormat::Drain,
+            )
+            .await
+        {
+            Ok(_) => return Ok(std::mem::take(&mut self.resources)),
+            Err(error) if refused_format(&error) => {
+                tracing::debug!(error = %agent_runtime::process::error_chain(&error),
+                    "daemon refused protocol fifteen; asking for shared devices in protocol fourteen");
+                self.reconnect_keeping_format().await?;
+            }
+            Err(error) => return Err(error),
+        }
         match self
             .converse_format(client, command, Some(REQUEST_TIMEOUT), ReplyFormat::Resources)
             .await
         {
             Ok(_) => Ok(std::mem::take(&mut self.resources)),
-            Err(error)
-                if matches!(
-                    &error,
-                    ClientError::Closed
-                        | ClientError::WrongAnswer {
-                            found: RequestId(0),
-                            ..
-                        }
-                        | ClientError::Refused(Failure {
-                            kind: agent_core::protocol::FailureKind::Invalid,
-                            ..
-                        })
-                ) =>
-            {
+            Err(error) if refused_format(&error) => {
                 tracing::debug!(error = %agent_runtime::process::error_chain(&error),
                     "daemon refused protocol fourteen; it shows no shared devices");
-                let format = self.format;
-                *self = Self::connect_with_run(&self.socket, self.run.clone()).await?;
-                self.format = format;
+                self.reconnect_keeping_format().await?;
                 Ok(Vec::new())
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Reconnects after a daemon refused a status format, keeping the cached format: every request names its own.
+    async fn reconnect_keeping_format(&mut self) -> Result<(), ClientError> {
+        let format = self.format;
+        *self = Self::connect_with_run(&self.socket, self.run.clone()).await?;
+        self.format = format;
+        Ok(())
     }
 
     /// Requests status replies up to protocol 11; delegates to the shared production negotiation for legacy tests.
@@ -590,6 +626,7 @@ impl Connection {
         self.split = response.split;
         self.daemon_versions = response.daemon_versions;
         self.resources = response.resources;
+        self.drain_until = response.drain_until;
         match response.result {
             Outcome::Ok { reply } => Ok((reply, actual)),
             Outcome::Error { error } => Err(ClientError::Refused(error)),

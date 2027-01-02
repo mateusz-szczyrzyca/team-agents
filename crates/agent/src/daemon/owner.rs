@@ -5118,6 +5118,7 @@ impl Owner {
         let lease = lease_seconds.min(DRAIN_MAX_SECONDS);
         let until = Timestamp::from_utc(now.as_utc() + time::Duration::seconds(lease.cast_signed()))?;
         self.drain_until = Some(until);
+        self.resources.set_drain(until);
         Ok(Reply::DrainForRestart { until })
     }
 

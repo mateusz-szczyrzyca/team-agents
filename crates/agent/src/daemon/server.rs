@@ -673,12 +673,8 @@ async fn answer_gated(
             Ok((reply, split)) => {
                 let mut response = Response::ok(id, reply);
                 response.split = split;
-                if tells_versions && carries_versions(format) {
-                    response.daemon_versions = Some(crate::versions::of_this_build());
-                }
-                // Only a client of protocol 14 reads the devices: the answers of older clients leave them out.
-                if tells_versions && format == ReplyFormat::Resources {
-                    response.resources = board.statuses();
+                if tells_versions {
+                    attach_status_metadata(&mut response, format, board);
                 }
                 response
             }
@@ -688,6 +684,21 @@ async fn answer_gated(
     }
     .instrument(span)
     .await
+}
+
+/// Adds the daemon's crate versions, the shared devices and the end of a restart drain to a status answer, each only
+/// where the protocol `format` of the client carries it: older readers would refuse fields they do not know.
+fn attach_status_metadata(response: &mut Response, format: ReplyFormat, board: &Board) {
+    if !carries_versions(format) {
+        return;
+    }
+    response.daemon_versions = Some(crate::versions::of_this_build());
+    if matches!(format, ReplyFormat::Resources | ReplyFormat::Drain) {
+        response.resources = board.statuses();
+    }
+    if format == ReplyFormat::Drain {
+        response.drain_until = board.drain_until();
+    }
 }
 
 /// What a client is told about a line that is not a request.

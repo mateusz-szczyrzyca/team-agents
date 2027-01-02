@@ -326,7 +326,11 @@ fn encode_resources<T: Serialize>(message: &T) -> Result<String, EncodeError> {
 
 /// Serializes protocol fifteen, carrying the end of a restart drain on status answers.
 fn encode_drain<T: Serialize>(message: &T) -> Result<String, EncodeError> {
-    encode(message)
+    let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
+    if let Some(protocol) = value.get_mut("protocol") {
+        *protocol = serde_json::Value::from(DRAIN_PROTOCOL_VERSION);
+    }
+    encode(&value)
 }
 
 /// Projects only the resume result for strict clients that predate protocol twelve.
@@ -459,6 +463,16 @@ fn decode_negotiated<T: DeserializeOwned>(line: &str, max: usize) -> Result<(T, 
                 .map(|message| (message, ReplyFormat::Resources))
                 .map_err(|source| ProtocolError::Malformed { source })
         }
+        version if version == u64::from(DRAIN_PROTOCOL_VERSION) => {
+            let mut value: serde_json::Value =
+                serde_json::from_str(line).map_err(|source| ProtocolError::Malformed { source })?;
+            if let Some(protocol) = value.get_mut("protocol") {
+                *protocol = serde_json::Value::from(PROTOCOL_VERSION);
+            }
+            serde_json::from_value(value)
+                .map(|message| (message, ReplyFormat::Drain))
+                .map_err(|source| ProtocolError::Malformed { source })
+        }
         found => Err(UnsupportedVersion { found }.into()),
     }
 }
@@ -484,6 +498,7 @@ fn strip_split_fields(value: &mut serde_json::Value) -> bool {
                 "start_hold",
                 "acceptance",
                 "stages",
+                "drain_until",
             ] {
                 changed |= object.remove(key).is_some();
             }
@@ -732,13 +747,23 @@ impl Frame {
         if self.is_history_reply() {
             return encode(self);
         }
-        // Only protocol 14 carries the shared devices: an older client would refuse the field, so it is left out.
-        if format != ReplyFormat::Resources
+        // Only protocol 14 and later carry the shared devices: an older client would refuse the field, so it is left
+        // out.
+        if !matches!(format, ReplyFormat::Resources | ReplyFormat::Drain)
             && let Self::Response(response) = self
             && !response.resources.is_empty()
         {
             let mut without = response.clone();
             without.resources.clear();
+            return Self::Response(without).to_line_for(format);
+        }
+        // Only protocol 15 carries the end of a restart drain: an older client would refuse the field, so it is left out.
+        if format != ReplyFormat::Drain
+            && let Self::Response(response) = self
+            && response.drain_until.is_some()
+        {
+            let mut without = response.clone();
+            without.drain_until = None;
             return Self::Response(without).to_line_for(format);
         }
         match format {
