@@ -1172,11 +1172,40 @@ fn parse_and_redact_cmdline(raw_bytes: &[u8], cut: &SecretsCut) -> Vec<String> {
 /// Maximum number of directory entries to inspect when calculating directory sizes.
 const MAX_DIRECTORY_SIZE_ENTRIES: usize = 100_000;
 
+/// The total bytes of the files under a directory, and whether the whole tree was walked.
+pub(crate) struct DirectorySize {
+    /// The bytes of the files that were counted.
+    pub(crate) bytes: u64,
+    /// Whether every entry was counted; `false` when the walk stopped at its bound, so `bytes` is a
+    /// lower bound then.
+    pub(crate) complete: bool,
+}
+
 pub(super) async fn directory_size(path: &Path) -> Result<u64, MachineError> {
     directory_size_bounded(path, MAX_DIRECTORY_SIZE_ENTRIES).await
 }
 
+/// The total bytes under `path`, stopping at the standard entry limit; `complete` is `false` when
+/// the walk stopped at the bound.
+pub(crate) async fn directory_size_capped(path: &Path) -> Result<DirectorySize, MachineError> {
+    directory_size_capped_with(path, MAX_DIRECTORY_SIZE_ENTRIES).await
+}
+
 async fn directory_size_bounded(path: &Path, max_entries: usize) -> Result<u64, MachineError> {
+    let size = directory_size_capped_with(path, max_entries).await?;
+    if size.complete {
+        Ok(size.bytes)
+    } else {
+        Err(MachineError::TooManyEntries {
+            path: path.to_path_buf(),
+            limit: max_entries,
+        })
+    }
+}
+
+/// The total bytes under `path`, stopping after `max_entries` entries: `complete` is `false` and
+/// `bytes` a lower bound when the walk stopped at the bound.
+async fn directory_size_capped_with(path: &Path, max_entries: usize) -> Result<DirectorySize, MachineError> {
     let mut total_bytes = 0_u64;
     let mut pending = vec![path.to_path_buf()];
     let mut entries_count: usize = 0;
@@ -1199,9 +1228,11 @@ async fn directory_size_bounded(path: &Path, max_entries: usize) -> Result<u64, 
                 field: "directory entry count",
             })?;
             if entries_count > max_entries {
-                return Err(MachineError::TooManyEntries {
-                    path: path.to_path_buf(),
-                    limit: max_entries,
+                // The bound is reached: the caller of a bounded size gets the count as a lower bound
+                // rather than an error, so a section can still report it as `more than`.
+                return Ok(DirectorySize {
+                    bytes: total_bytes,
+                    complete: false,
                 });
             }
 
@@ -1233,7 +1264,10 @@ async fn directory_size_bounded(path: &Path, max_entries: usize) -> Result<u64, 
         }
     }
 
-    Ok(total_bytes)
+    Ok(DirectorySize {
+        bytes: total_bytes,
+        complete: true,
+    })
 }
 
 /// Parameters needed to format the machine artifact document.

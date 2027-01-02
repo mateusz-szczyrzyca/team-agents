@@ -875,6 +875,30 @@ async fn directory_size_bounded_detects_exceeded_limit() {
 }
 
 #[tokio::test]
+async fn a_capped_directory_size_keeps_the_partial_count() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = dir.path();
+    for i in 0..5 {
+        fs::write(base.join(format!("file_{i}.txt")), "data").expect("write file");
+    }
+
+    // A bound below the entry count stops the walk: the bytes are the partial count of a lower bound,
+    // not an error, so a report can still say `more than`.
+    let partial = super::directory_size_capped_with(base, 3)
+        .await
+        .expect("a partial size");
+    assert!(!partial.complete, "the walk stopped at the bound");
+    assert!(partial.bytes <= 20, "the partial count cannot pass the whole size");
+
+    // A bound above the entry count walks the whole tree.
+    let whole = super::directory_size_capped_with(base, 10)
+        .await
+        .expect("a complete size");
+    assert!(whole.complete, "the walk counted every entry");
+    assert_eq!(whole.bytes, 20);
+}
+
+#[tokio::test]
 async fn unrelated_proc_with_unreadable_cmdline_is_ignored_by_descendants() {
     let (dir, home, cut) = fixture();
     let procfs = dir.path().join("proc");
