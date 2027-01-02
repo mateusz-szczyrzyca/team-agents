@@ -1954,7 +1954,9 @@ new entries are appended; a refresh that adds nothing leaves the view where the 
 where the entry carries them, the time, and the entry's text rendered as Markdown. What a supervisor runs comes from
 its `[supervisors.NAME]` table (`cli` and `model`; the CLI alone without a model); a supervisor no longer configured is
 shown as `supervisor <name>`, and so is every supervisor when the configuration does not read. A supervisor's entries
-stand out in yellow, in the light and the dark theme, and the open turn names its supervisor the same way.
+stand out in yellow, the daemon's (proposals, votes, actions) in green, in the light and the dark theme, and the open
+turn names its supervisor the same way. The room reads like a messenger: the human's entries sit on its right, the
+supervisors', the daemon's and the questions files on its left.
 The teams' questions files (the `records/<task>/questions-N.md` the state names, the ones the Questions page lists)
 take their place among the entries at the time they were asked, each folded: the line shows `question`, the task and
 its team, the number, the first question's title (`+N more` when there are several) and `open` or `answered` — with

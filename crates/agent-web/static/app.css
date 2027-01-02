@@ -412,6 +412,29 @@ tr[data-role="investigator"] > td[data-label="Role"] { color: var(--role-investi
 .room-question > summary, .room-answer > summary { cursor: pointer; }
 .room-question .title { font-weight: 600; }
 
+/* The room reads like a messenger (owner 02.01): the human's entries on the right, the supervisors' and the
+   daemon's on the left. */
+.room { display: flex; flex-direction: column; gap: .5rem; }
+.room > * { max-width: 85%; align-self: flex-start; box-sizing: border-box; }
+.room-entry[data-author^="human"] {
+    align-self: flex-end;
+    border-inline-end: 4px solid #2563eb;
+    background: #e8f0fe;
+    padding-inline: .6rem;
+}
+/* The daemon's entries (proposals, votes, actions) stand out in green, apart from the supervisors' yellow. */
+.room-entry[data-author="daemon"] {
+    border-inline-start: 4px solid #16a34a;
+    background: #ecfdf3;
+    padding-inline-start: .6rem;
+}
+.room-entry[data-author="daemon"] .from { color: #15803d; font-weight: 650; }
+@media (prefers-color-scheme: dark) {
+    .room-entry[data-author^="human"] { border-inline-end-color: #60a5fa; background: #172554; }
+    .room-entry[data-author="daemon"] { border-inline-start-color: #4ade80; background: #0f2a1a; }
+    .room-entry[data-author="daemon"] .from { color: #86efac; }
+}
+
 /* The write form while its post is in flight: htmx sets .htmx-request on the form until the answer
    arrives, the button is disabled by hx-disabled-elt and the word says why it waits. */
 .sending { display: none; }
