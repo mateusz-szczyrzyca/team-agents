@@ -1701,6 +1701,7 @@ async fn a_post_from_the_page_is_the_humans_with_its_login() {
     let Command::Room(RoomRequest::Say {
         supervisor,
         text,
+        reply_to: _,
         request,
     }) = request.command
     else {
@@ -1792,6 +1793,7 @@ async fn a_form_to_a_supervisor_named_all_addresses_that_supervisor() {
     let Command::Room(RoomRequest::Say {
         supervisor,
         text,
+        reply_to: _,
         request,
     }) = request.command
     else {
@@ -2060,4 +2062,315 @@ async fn a_confirmed_post_renders_a_new_request_id() {
     assert_ne!(id, "confirmed-req-1", "a confirmed post's form gets a new id: {body}");
     let parsed = RoomRequestId::from_str(&id).expect("the new id follows its rules");
     assert_eq!(parsed.as_str(), id);
+}
+
+#[tokio::test]
+async fn a_choice_form_post_sends_to_reply_to_request_and_note() {
+    use agent_core::ids::RoomRequestId;
+    use agent_core::protocol::{Frame, Reply, Response as DaemonResponse, RoomRequest};
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    let daemon = say_daemon(&server, |request| {
+        Frame::Response(DaemonResponse::ok(
+            request.id,
+            Reply::Applied {
+                tasks: vec![],
+                entry: Some("M-2".parse().unwrap()),
+            },
+        ))
+    });
+    let (status, body) = submit_say(
+        &server,
+        Some("alice@example.com"),
+        None,
+        "to=rex&reply_to=M-1&request=choice-req-1&choice=b)+Wait+for+gate&note=Wait+for+CI",
+    )
+    .await;
+    if status != StatusCode::OK {
+        daemon.abort();
+    }
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let request = daemon.await.unwrap();
+    server.finish().await;
+    let Command::Room(RoomRequest::Say {
+        supervisor,
+        text,
+        reply_to,
+        request,
+    }) = request.command
+    else {
+        panic!("the choice form sends a room request: {:?}", request.command);
+    };
+    assert_eq!(
+        supervisor.as_ref().map(agent_core::ids::SupervisorName::as_str),
+        Some("rex")
+    );
+    assert_eq!(reply_to, Some("M-1".parse().unwrap()));
+    assert_eq!(request, Some(RoomRequestId::from_str("choice-req-1").unwrap()));
+    assert_eq!(text.as_str(), "b) Wait for gate\n\nWait for CI");
+    assert!(body.contains("You chose b) Wait for gate"), "{body}");
+    assert!(!body.contains("type=\"radio\""), "{body}");
+}
+
+/// Seeds `state.json` with a supervisor `M-1` choice message from `rex` so `/supervisor/say` can
+/// re-render its radio buttons on refusal or daemon outage.
+fn seed_choice_entry(server: &ServedAuth) {
+    use agent_core::state::{RoomAuthor, RoomEntry, RoomKind, State};
+    let mut state = State::new();
+    let entry = RoomEntry {
+        id: "M-1".parse().unwrap(),
+        at: "2026-11-11T19:40:00Z".parse().unwrap(),
+        from: RoomAuthor::Supervisor("rex".parse().unwrap()),
+        kind: RoomKind::Message,
+        text: "Should we merge?\n\nChoose one:\na) Merge now\nb) Wait for gate"
+            .to_owned()
+            .try_into()
+            .unwrap(),
+        to: None,
+        reply_to: None,
+    };
+    state.record_room(entry, 200.try_into().unwrap());
+    std::fs::write(answer_home(server).join("state.json"), state.to_json().unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn a_timed_out_choice_post_keeps_request_to_reply_to_text_and_retries() {
+    use agent_core::ids::RoomRequestId;
+    use agent_core::protocol::{Frame, Reply, Response as DaemonResponse, RoomRequest};
+    let server =
+        ServedAuth::start_answering_within(&["alice@example.com"], std::time::Duration::from_millis(300)).await;
+    say_fixture(&server);
+    seed_choice_entry(&server);
+    let silent = tokio::net::UnixListener::bind(answer_home(&server).join("agent.sock")).unwrap();
+    let (status, body) = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        submit_say(
+            &server,
+            Some("alice@example.com"),
+            None,
+            "to=rex&reply_to=M-1&request=choice-timeout-1&choice=b)+Wait+for+gate&note=Check+CI",
+        ),
+    )
+    .await
+    .expect("the dashboard answers before 60 s");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.contains(
+            "Not confirmed yet: the daemon is busy and may still write it. Check the room before you send it again; sending it again cannot write it twice."
+        ),
+        "{body}"
+    );
+    assert!(body.contains(">Send again</button>"), "{body}");
+    assert!(body.contains("id=\"choice-M-1\""), "{body}");
+    assert!(body.contains("name=\"to\" value=\"rex\""), "{body}");
+    assert!(body.contains("name=\"reply_to\" value=\"M-1\""), "{body}");
+    assert_eq!(
+        hidden_request_id(&body),
+        Some("choice-timeout-1".to_owned()),
+        "retry form must keep the posted request id: {body}"
+    );
+    assert!(
+        body.contains("name=\"text\" value=\"b) Wait for gate\n\nCheck CI\""),
+        "retry form must keep the composed choice+note text: {body}"
+    );
+
+    // Retry against a live daemon and verify the exact same request/to/reply_to/text are sent.
+    drop(silent);
+    std::fs::remove_file(answer_home(&server).join("agent.sock")).unwrap();
+    let daemon = say_daemon(&server, |request| {
+        Frame::Response(DaemonResponse::ok(
+            request.id,
+            Reply::Applied {
+                tasks: vec![],
+                entry: Some("M-2".parse().unwrap()),
+            },
+        ))
+    });
+    let (retry_status, retry_body) = submit_say(
+        &server,
+        Some("alice@example.com"),
+        None,
+        "to=rex&reply_to=M-1&request=choice-timeout-1&text=b)+Wait+for+gate%0A%0ACheck+CI",
+    )
+    .await;
+    if retry_status != StatusCode::OK {
+        daemon.abort();
+    }
+    assert_eq!(retry_status, StatusCode::OK, "{retry_body}");
+    let request = daemon.await.unwrap();
+    server.finish().await;
+    let Command::Room(RoomRequest::Say {
+        supervisor,
+        text,
+        reply_to,
+        request,
+    }) = request.command
+    else {
+        panic!("retry must send RoomRequest::Say: {:?}", request.command);
+    };
+    assert_eq!(
+        supervisor.as_ref().map(agent_core::ids::SupervisorName::as_str),
+        Some("rex")
+    );
+    assert_eq!(reply_to, Some("M-1".parse().unwrap()));
+    assert_eq!(request, Some(RoomRequestId::from_str("choice-timeout-1").unwrap()));
+    assert_eq!(text.as_str(), "b) Wait for gate\n\nCheck CI");
+    assert!(retry_body.contains("You chose b) Wait for gate"), "{retry_body}");
+}
+
+#[tokio::test]
+async fn a_choice_post_without_note_or_with_blank_note_sends_choice_line_only() {
+    use agent_core::protocol::{Frame, Reply, Response as DaemonResponse, RoomRequest};
+    for (req_id, payload) in [
+        (
+            "choice-nonote-1",
+            "to=rex&reply_to=M-1&request=choice-nonote-1&choice=a)+Merge+now",
+        ),
+        (
+            "choice-blanknote-1",
+            "to=rex&reply_to=M-1&request=choice-blanknote-1&choice=a)+Merge+now&note=+++%09",
+        ),
+    ] {
+        let server = ServedAuth::start(&["alice@example.com"]).await;
+        say_fixture(&server);
+        let daemon = say_daemon(&server, |request| {
+            Frame::Response(DaemonResponse::ok(
+                request.id,
+                Reply::Applied {
+                    tasks: vec![],
+                    entry: Some("M-2".parse().unwrap()),
+                },
+            ))
+        });
+        let (status, body) = submit_say(&server, Some("alice@example.com"), None, payload).await;
+        if status != StatusCode::OK {
+            daemon.abort();
+        }
+        assert_eq!(status, StatusCode::OK, "{req_id}: {body}");
+        let request = daemon.await.unwrap();
+        server.finish().await;
+        let Command::Room(RoomRequest::Say { text, .. }) = request.command else {
+            panic!("expected RoomRequest::Say: {:?}", request.command);
+        };
+        assert_eq!(text.as_str(), "a) Merge now", "{req_id}");
+    }
+}
+
+#[tokio::test]
+async fn a_choice_post_with_malformed_reply_to_is_rejected() {
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    let (status, body) = submit_say(
+        &server,
+        Some("alice@example.com"),
+        None,
+        "to=rex&reply_to=not-a-room-id&request=choice-bad-1&choice=a)+Merge+now",
+    )
+    .await;
+    server.finish().await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}
+
+#[tokio::test]
+async fn a_refused_choice_post_keeps_the_choice_form_with_radios_and_note() {
+    use agent_core::protocol::{Failure, FailureKind, Frame, Response as DaemonResponse};
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    seed_choice_entry(&server);
+    let daemon = say_daemon(&server, |request| {
+        Frame::Response(DaemonResponse::error(
+            request.id,
+            Failure {
+                kind: FailureKind::Refused,
+                message: "room refusal for M-1".into(),
+            },
+        ))
+    });
+    let (status, body) = submit_say(
+        &server,
+        Some("alice@example.com"),
+        None,
+        "to=rex&reply_to=M-1&request=choice-refused-1&choice=b)+Wait+for+gate&note=Keep+note",
+    )
+    .await;
+    if status != StatusCode::OK {
+        daemon.abort();
+    }
+    let _request = daemon.await.unwrap();
+    server.finish().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("room refusal for M-1"), "{body}");
+    assert!(body.contains("<form id=\"choice-M-1\" class=\"choice-form\""), "{body}");
+    assert!(body.contains("type=\"radio\""), "{body}");
+    assert!(body.contains("value=\"b) Wait for gate\" checked"), "{body}");
+    assert!(body.contains("name=\"to\" value=\"rex\""), "{body}");
+    assert!(body.contains("name=\"reply_to\" value=\"M-1\""), "{body}");
+    assert_eq!(hidden_request_id(&body), Some("choice-refused-1".to_owned()), "{body}");
+    assert!(body.contains("name=\"note\" value=\"Keep note\""), "{body}");
+    assert!(body.contains(">Send</button>"), "{body}");
+}
+
+#[tokio::test]
+async fn a_choice_post_during_daemon_outage_keeps_the_choice_form_with_radios_and_note() {
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    say_fixture(&server);
+    seed_choice_entry(&server);
+    // No daemon socket is bound: connection fails immediately.
+    let (status, body) = submit_say(
+        &server,
+        Some("alice@example.com"),
+        None,
+        "to=rex&reply_to=M-1&request=choice-outage-1&choice=b)+Wait+for+gate&note=Keep+note",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("the daemon does not answer: the room cannot be read or written now"),
+        "{body}"
+    );
+    assert!(body.contains("<form id=\"choice-M-1\" class=\"choice-form\""), "{body}");
+    assert!(body.contains("type=\"radio\""), "{body}");
+    assert!(body.contains("value=\"b) Wait for gate\" checked"), "{body}");
+    assert!(body.contains("name=\"to\" value=\"rex\""), "{body}");
+    assert!(body.contains("name=\"reply_to\" value=\"M-1\""), "{body}");
+    assert_eq!(hidden_request_id(&body), Some("choice-outage-1".to_owned()), "{body}");
+    assert!(body.contains("name=\"note\" value=\"Keep note\""), "{body}");
+    assert!(body.contains(">Send</button>"), "{body}");
+
+    // When reply_to is not present in state.json, a usable retry form is still returned.
+    let (fallback_status, fallback_body) = submit_say(
+        &server,
+        Some("alice@example.com"),
+        None,
+        "to=rex&reply_to=M-99&request=choice-outage-2&choice=b)+Wait+for+gate&note=Keep+note",
+    )
+    .await;
+    server.finish().await;
+    assert_eq!(fallback_status, StatusCode::OK, "{fallback_body}");
+    assert!(
+        fallback_body.contains("<form id=\"choice-M-99\" class=\"choice-form\""),
+        "{fallback_body}"
+    );
+    assert_eq!(
+        hidden_request_id(&fallback_body),
+        Some("choice-outage-2".to_owned()),
+        "{fallback_body}"
+    );
+    assert!(
+        fallback_body.contains("name=\"text\" value=\"b) Wait for gate\n\nKeep note\""),
+        "{fallback_body}"
+    );
+    assert!(fallback_body.contains(">Send again</button>"), "{fallback_body}");
+}
+
+#[tokio::test]
+async fn the_css_defines_sr_only_for_visually_hidden_legends() {
+    let (_, _, css) = get("/static/app.css").await;
+    let after = css
+        .split(".sr-only")
+        .nth(1)
+        .expect("the .sr-only utility rule exists for visually hidden choice legends");
+    let body = after.split('}').next().expect("the .sr-only rule body exists");
+    assert!(body.contains("position: absolute"), "{body}");
+    assert!(body.contains("overflow: hidden"), "{body}");
 }

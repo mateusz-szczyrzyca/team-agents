@@ -47,6 +47,7 @@ fn human(text: &str) -> RoomRequest {
     RoomRequest::Say {
         supervisor: None,
         text: text.to_owned().try_into().unwrap(),
+        reply_to: None,
         request: None,
     }
 }
@@ -101,6 +102,7 @@ async fn named_human_messages_validate_the_recipient_and_keep_the_web_login() {
     let unknown = RoomRequest::Say {
         supervisor: Some("missing".parse().unwrap()),
         text: "hello".to_owned().try_into().unwrap(),
+        reply_to: None,
         request: None,
     };
     assert_eq!(
@@ -118,6 +120,7 @@ async fn named_human_messages_validate_the_recipient_and_keep_the_web_login() {
             RoomRequest::Say {
                 supervisor: Some("alpha".parse().unwrap()),
                 text: "directed".to_owned().try_into().unwrap(),
+                reply_to: None,
                 request: None,
             },
             DecidedBy::Human,
@@ -384,6 +387,7 @@ async fn room_validation_refuses_secret_identities_and_keeps_serving_requests() 
             RoomRequest::Say {
                 supervisor: Some("alpha".parse().unwrap()),
                 text: "hello".to_owned().try_into().unwrap(),
+                reply_to: None,
                 request: None,
             },
             Authority::Owner,
@@ -459,5 +463,59 @@ async fn an_owner_host_action_is_retained_and_acknowledged_as_applied() {
             "supervisor:alpha hostctl status daemon: refused: refused: a rebuild request is running"
         )
     );
+    started.writer.close().unwrap();
+}
+
+#[tokio::test]
+async fn a_say_with_an_unknown_reply_to_is_refused() {
+    let (_daemon, mut owner, _sinks, started) = setup(true).await;
+    let unknown_reply = RoomRequest::Say {
+        supervisor: Some("alpha".parse().unwrap()),
+        text: "a) First".to_owned().try_into().unwrap(),
+        reply_to: Some("M-99".parse().unwrap()),
+        request: None,
+    };
+    let result = ask(&mut owner, unknown_reply, Authority::Owner).await;
+    let Err(failure) = result else {
+        panic!("expected refusal for unknown reply_to, got {result:?}");
+    };
+    assert_eq!(failure.kind, FailureKind::Refused);
+    assert!(
+        failure.message.contains("M-99"),
+        "refusal message must name the unknown room id: {}",
+        failure.message
+    );
+    assert_eq!(owner.parts.state.room(), &[]);
+    started.writer.close().unwrap();
+}
+
+#[tokio::test]
+async fn a_say_with_reply_to_keeps_it_on_the_entry() {
+    let (_daemon, mut owner, _sinks, started) = setup(true).await;
+    assert_eq!(
+        ask(&mut owner, post("Choose one:\na) First\nb) Second"), supervisor()).await,
+        Ok(Reply::Applied {
+            tasks: vec![],
+            entry: None,
+        })
+    );
+    let target: RoomId = "M-1".parse().unwrap();
+    let reply = RoomRequest::Say {
+        supervisor: Some("alpha".parse().unwrap()),
+        text: "b) Second".to_owned().try_into().unwrap(),
+        reply_to: Some(target.clone()),
+        request: None,
+    };
+    assert_eq!(
+        ask(&mut owner, reply, Authority::Owner).await,
+        Ok(Reply::Applied {
+            tasks: vec![],
+            entry: None,
+        })
+    );
+    let entry = owner.parts.state.room().last().unwrap();
+    assert_eq!(entry.reply_to, Some(target));
+    assert_eq!(entry.to.as_ref().unwrap().supervisor().as_str(), "alpha");
+    assert_eq!(entry.text.as_str(), "b) Second");
     started.writer.close().unwrap();
 }

@@ -416,3 +416,11 @@ tr[data-role="investigator"] > td[data-label="Role"] { color: var(--role-investi
    arrives, the button is disabled by hx-disabled-elt and the word says why it waits. */
 .sending { display: none; }
 .answer.htmx-request .sending { display: inline; }
+.choice-form.htmx-request .sending { display: inline; }
+.choice-form { margin-block-start: .5rem; }
+.choice-form fieldset { border: 0; margin: 0 0 .4rem; padding: 0; display: grid; gap: .25rem; }
+.choice-option { display: flex; align-items: baseline; gap: .4rem; cursor: pointer; }
+.choice-form input[type="text"] { margin-inline-end: .4rem; max-width: 24rem; width: 100%; }
+.choice-answered { font-weight: 600; margin-block-start: .4rem; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+

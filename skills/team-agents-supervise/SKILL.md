@@ -114,5 +114,6 @@ Diagnose first (the diagnose skill), then act — never end on a list of options
   restarts, your own fixes, starting teams and removing finished teams are not step-ins. The goal is that this time
   grows.
 - Every decision goes into the decision log with an id (`D12`): what, why, the expected outcome.
+- When asking the owner to choose in the supervisors' room, end the message with a `Choose one:` line followed only by 2 to 5 lines `a) …` to `e) …` in order (nothing after them), so the Supervisor page renders one-click radio buttons.
 - Details of report form, issues and small fixes: [references/bugs-and-reports.md](references/bugs-and-reports.md).
 - Writing task files for teams: the `team-agents-task-files` skill.
