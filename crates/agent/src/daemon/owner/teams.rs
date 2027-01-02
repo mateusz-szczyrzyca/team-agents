@@ -2634,10 +2634,6 @@ impl Owner {
         let Some(found) = self.parts.state.find_task(&request.from_task) else {
             return Err(PoolDispatchError::RequesterNotFound(request.from_task.clone()));
         };
-        // While a restart waits, the request stays queued: dispatching returns without claiming or starting a run.
-        if self.draining(Timestamp::now(&self.parts.clock)?) {
-            return Ok(());
-        }
         let team = found.team.clone();
         let requester_task = request.from_task.clone();
         let requester_repo = team.repo().clone();
