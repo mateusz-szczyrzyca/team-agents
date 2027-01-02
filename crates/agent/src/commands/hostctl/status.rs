@@ -223,10 +223,7 @@ pub(crate) async fn drain_for_restart(socket: &Path, lease_seconds: u64) -> Resu
     match tokio::time::timeout(DAEMON_TIMEOUT, ask_drain(socket, lease_seconds)).await {
         Ok(answer) => answer,
         // A busy daemon is asked again at the next poll, as `check_restart` does; this poll's ask is given up.
-        Err(_elapsed) => Err(ClientError::Timeout {
-            waited: DAEMON_TIMEOUT,
-        }
-        .into()),
+        Err(_elapsed) => Err(ClientError::Timeout { waited: DAEMON_TIMEOUT }.into()),
     }
 }
 

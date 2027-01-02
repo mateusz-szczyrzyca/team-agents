@@ -4,8 +4,8 @@
 use agent_core::decide::restart::{RestartFacts, RoundWait, ServingWorker, blockers};
 use agent_core::decide::wait::{Obligation, Waiting};
 use agent_core::ids::TaskId;
-use agent_core::state::Timestamp;
 use agent_core::protocol::Reply;
+use agent_core::state::Timestamp;
 use agent_core::state::{Participant, Team};
 use agent_core::status::TaskStatus;
 
@@ -29,7 +29,11 @@ impl Owner {
     /// [`OwnerError`](super::OwnerError) when the clock cannot be read.
     pub(super) fn queued_runs(&self) -> Result<QueuedRuns, super::OwnerError> {
         let now = Timestamp::now(&self.parts.clock)?;
-        Ok(if self.draining(now) { QueuedRuns::Held } else { QueuedRuns::Start })
+        Ok(if self.draining(now) {
+            QueuedRuns::Held
+        } else {
+            QueuedRuns::Start
+        })
     }
 
     /// The blockers of a restart now: the runs in progress, the pool workers serving a team, the idle rounds that wait
