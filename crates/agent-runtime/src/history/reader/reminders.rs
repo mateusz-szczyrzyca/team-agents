@@ -5,13 +5,15 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::str::FromStr;
 
+use agent_core::config::ModelName;
 use agent_core::decide::reminders::{ReminderKind, ReminderRow};
 use agent_core::ids::{AgentName, RunId};
 use agent_core::log::{LogEntry, LogEvent};
 use agent_core::state::Timestamp;
+use rusqlite::{OptionalExtension, params};
 
 use super::query::{LogFilter, LogWindow};
-use super::{Bound, ReadError, Reader, Row_, take};
+use super::{Bound, Limit, ReadError, Reader, Row_, check_sql, query, take};
 
 /// The log events that make rows of the table, and the kind of row each makes.
 const EVENTS: [(LogEvent, ReminderKind); 4] = [
@@ -96,7 +98,7 @@ impl Reader {
                 if cancelled() {
                     return Err(ReadError::Cancelled);
                 }
-                let model = self.cached_model_of(entry.run(), &mut models)?;
+                let model = self.cached_model_of(entry.run(), &mut models, bound)?;
                 let row = row_of(&entry, kind, model)?;
                 if bound.is_some() {
                     let bytes = 128 + row.agent.as_str().len() + row.model.as_deref().map_or(0, str::len) + 32;
@@ -114,6 +116,7 @@ impl Reader {
         &self,
         run: Option<&RunId>,
         models: &mut HashMap<RunId, Option<String>>,
+        bound: Limit<'_>,
     ) -> Result<Option<String>, ReadError> {
         let Some(run) = run else {
             return Ok(None);
@@ -121,17 +124,36 @@ impl Reader {
         if let Some(model) = models.get(run) {
             return Ok(model.clone());
         }
-        let model = self.model_of(run)?;
+        let model = self.model_of(run, bound)?;
         models.insert(run.clone(), model.clone());
         Ok(model)
     }
 
     /// The model the run `run` was started with; none when its record has none or the history has no record of it.
-    fn model_of(&self, run: &RunId) -> Result<Option<String>, ReadError> {
-        Ok(self
-            .run(run)?
-            .and_then(|row| row.start.value.agent.model)
-            .map(|model| model.as_str().to_owned()))
+    /// Reads only the model column so a large prompt is never retrieved or decoded.
+    fn model_of(&self, run: &RunId, bound: Limit<'_>) -> Result<Option<String>, ReadError> {
+        let snapshot = self.snapshot("runs")?;
+        check_sql(
+            &snapshot,
+            "runs",
+            "SELECT COALESCE((SELECT COALESCE(octet_length(model), 0) FROM runs WHERE run = ?1), 0)",
+            params![run.as_str()],
+            bound,
+        )?;
+        let here = Row_::of("runs", run.as_str());
+        let model: Option<String> = snapshot
+            .query_row("SELECT model FROM runs WHERE run = ?1", params![run.as_str()], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(query("runs"))?
+            .flatten();
+        let Some(model) = model else {
+            return Ok(None);
+        };
+        let model = here.value("model", ModelName::from_str(&model))?;
+        take(bound, 64 + model.as_str().len())?;
+        Ok(Some(model.as_str().to_owned()))
     }
 }
 
