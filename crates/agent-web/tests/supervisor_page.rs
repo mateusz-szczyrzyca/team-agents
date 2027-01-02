@@ -1199,3 +1199,68 @@ async fn a_replied_choice_shows_what_was_chosen_and_no_buttons() -> Result<(), B
     assert!(!m1.contains(">Send</button>"), "{m1}");
     Ok(())
 }
+
+#[tokio::test]
+async fn an_incremental_fragment_updates_an_answered_choice_without_resyncing_the_room()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut reply = entry_at(
+        "M-3",
+        "2026-11-11T19:45:00Z",
+        RoomKind::Message,
+        RoomAuthor::Human { login: None },
+        "b) Wait for gate\n\nWait until CI is green.",
+    )?;
+    reply.reply_to = Some("M-1".parse()?);
+    let initial = [
+        entry_at(
+            "M-1",
+            "2026-11-11T19:40:00Z",
+            RoomKind::Message,
+            RoomAuthor::Supervisor("rex".parse()?),
+            "Should we merge?\n\nChoose one:\na) Merge now\nb) Wait for gate",
+        )?,
+        entry_at(
+            "M-2",
+            "2026-11-11T19:41:00Z",
+            RoomKind::Message,
+            RoomAuthor::Human { login: None },
+            "Unrelated earlier message",
+        )?,
+    ];
+    let (_directory, home) = home_with(&initial, true)?;
+    let _daemon = bind_daemon(&home)?;
+
+    let (page_status, page_html) = body(&home, "/supervisor").await?;
+    assert_eq!(page_status, reqwest::StatusCode::OK);
+    assert!(
+        page_html.contains("id=\"choice-M-1\""),
+        "choice form carries a stable slot id for targeted updates: {page_html}"
+    );
+
+    {
+        let mut state = State::from_json(&std::fs::read_to_string(home.state_file())?)?;
+        state.record_room(reply, 200.try_into()?);
+        std::fs::write(home.state_file(), state.to_json()?)?;
+    }
+
+    let (status, headers, fragment) = response_with_headers(&home, "/fragment/supervisor-room?after=M-2").await?;
+    assert_eq!(status, reqwest::StatusCode::OK, "{fragment}");
+    assert_eq!(
+        headers.get("hx-retarget"),
+        None,
+        "answering an older choice must not trigger a whole-room resync: {fragment}"
+    );
+    assert_eq!(
+        headers.get("hx-reswap"),
+        None,
+        "answering an older choice must not trigger a whole-room resync: {fragment}"
+    );
+    assert!(!fragment.contains("id=\"supervisor-room\""), "{fragment}");
+    assert!(!fragment.contains("Unrelated earlier message"), "{fragment}");
+    assert!(fragment.contains("data-id=\"M-3\""), "{fragment}");
+    assert!(fragment.contains("id=\"choice-M-1\""), "{fragment}");
+    assert!(fragment.contains("hx-swap-oob=\"outerHTML\""), "{fragment}");
+    assert!(fragment.contains("You chose b) Wait for gate"), "{fragment}");
+    assert!(!fragment.contains("type=\"radio\""), "{fragment}");
+    Ok(())
+}
