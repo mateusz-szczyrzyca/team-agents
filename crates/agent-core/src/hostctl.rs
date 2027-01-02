@@ -373,8 +373,7 @@ impl HostVerb {
             Self::Notify => "notify",
             Self::Restart => "restart",
             Self::Rebuild => "rebuild",
-            // The stub of the RED commit: the GREEN commit gives the host verb its name.
-            Self::Host => "status",
+            Self::Host => "host",
         }
     }
 }
@@ -451,11 +450,11 @@ impl HostRequest {
     #[must_use]
     pub fn from(&self) -> &str {
         match self {
-            Self::Status { from } | Self::Notify { from, .. } | Self::Restart { from, .. } | Self::Rebuild { from } => {
-                from
-            }
-            // The stub of the RED commit: the GREEN commit routes the host verb through here.
-            Self::Host { .. } => "",
+            Self::Status { from }
+            | Self::Notify { from, .. }
+            | Self::Restart { from, .. }
+            | Self::Rebuild { from }
+            | Self::Host { from } => from,
         }
     }
 }
@@ -481,9 +480,6 @@ pub struct HostReply {
     /// What the client prints: the result, or the reason for a refusal or a failure.
     pub text: String,
 }
-
-/// A section of host facts that a reader could not read, with the reason for the answer.
-type Unread = String;
 
 /// The load averages of the host in units of "runnable tasks", and its CPU count.
 #[derive(Debug, Clone, PartialEq)]
@@ -539,9 +535,6 @@ pub struct DiskFacts {
     pub used_percent: f64,
 }
 
-/// A unit line of the services section, ready to print; an unread one is in [`HostFacts`]'s reason.
-type ServiceLines = Vec<String>;
-
 /// The facts of the host, one [`Result`] per section: `Ok` is readable, `Err` names what could not be read.
 ///
 /// It is plain data on purpose: [`host_report`] turns it into the answer's text, and every value comes
@@ -549,15 +542,26 @@ type ServiceLines = Vec<String>;
 #[derive(Debug, Clone, PartialEq)]
 pub struct HostFacts {
     /// Load averages and CPU count.
-    pub load: Result<LoadFacts, Unread>,
+    pub load: Result<LoadFacts, String>,
     /// CPU time split and blocked processes over the sample window.
-    pub cpu: Result<CpuFacts, Unread>,
+    pub cpu: Result<CpuFacts, String>,
     /// Memory and swap.
-    pub memory: Result<MemoryFacts, Unread>,
+    pub memory: Result<MemoryFacts, String>,
     /// The filesystem of `AGENTS_HOME`.
-    pub disk: Result<DiskFacts, Unread>,
+    pub disk: Result<DiskFacts, String>,
     /// One ready-to-print line per unit, `agent-hostctl` included, or why the services could not be read.
-    pub services: Result<ServiceLines, Unread>,
+    pub services: Result<Vec<String>, String>,
+}
+
+/// The answer's text is at most this many bytes: the room keeps it as a host action's detail, and that keeps more.
+pub const HOST_REPORT_MAX_BYTES: usize = 4096;
+
+/// What a cut text ends with, so the reader knows the answer is not complete.
+const CUT_SUFFIX: &str = "… (cut at 4096 bytes)";
+
+/// The line of a section that could not be read: what failed, and the reason in one line.
+fn not_readable(section: &str, reason: &str) -> String {
+    format!("{section}: not readable ({reason})")
 }
 
 /// Formats the host facts into the answer's text: the sections in their order, an unread section named
@@ -567,11 +571,57 @@ pub struct HostFacts {
 /// Never returns an error: a section that cannot be read is named in the text.
 #[must_use]
 pub fn host_report(facts: &HostFacts) -> String {
-    String::new()
+    let mut lines: Vec<String> = Vec::new();
+    match &facts.load {
+        Ok(facts) => lines.push(format!(
+            "load: 1m {:.2} 5m {:.2} 15m {:.2} · cpus {}",
+            facts.one, facts.five, facts.fifteen, facts.cpus
+        )),
+        Err(reason) => lines.push(not_readable("load", reason)),
+    }
+    match &facts.cpu {
+        Ok(facts) => lines.push(format!(
+            "cpu over {} s: busy {:.1}% · idle {:.1}% · waiting on disk {:.1}% · blocked on disk {} processes",
+            facts.sample_seconds, facts.busy_percent, facts.idle_percent, facts.wait_percent, facts.blocked
+        )),
+        Err(reason) => lines.push(not_readable("cpu", reason)),
+    }
+    match &facts.memory {
+        Ok(facts) => lines.push(format!(
+            "memory: {:.2} of {:.2} GiB used, {:.2} GiB available · swap {:.2} of {:.2} GiB used",
+            facts.used_gib, facts.total_gib, facts.available_gib, facts.swap_used_gib, facts.swap_total_gib
+        )),
+        Err(reason) => lines.push(not_readable("memory", reason)),
+    }
+    match &facts.disk {
+        Ok(facts) => lines.push(format!(
+            "disk: {:.2} GiB free of {:.2} GiB ({:.1}% used) on the filesystem of AGENTS_HOME",
+            facts.free_gib, facts.size_gib, facts.used_percent
+        )),
+        Err(reason) => lines.push(not_readable("disk", reason)),
+    }
+    match &facts.services {
+        Ok(units) => {
+            lines.push("services:".into());
+            lines.extend(units.iter().cloned());
+        }
+        Err(reason) => lines.push(not_readable("services", reason)),
+    }
+    cut_to_bound(lines.join("\n"))
 }
 
-/// The answer's text is at most this many bytes: the room keeps it as a host action's detail, and that keeps more.
-pub const HOST_REPORT_MAX_BYTES: usize = 4096;
+/// Cuts a text at [`HOST_REPORT_MAX_BYTES`] bytes, on a character boundary, ending with [`CUT_SUFFIX`].
+fn cut_to_bound(text: String) -> String {
+    if text.len() <= HOST_REPORT_MAX_BYTES {
+        return text;
+    }
+    let budget = HOST_REPORT_MAX_BYTES - CUT_SUFFIX.len();
+    let mut end = budget;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{CUT_SUFFIX}", &text[..end])
+}
 
 #[cfg(test)]
 mod tests;
