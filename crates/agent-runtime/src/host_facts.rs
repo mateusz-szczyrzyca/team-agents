@@ -271,6 +271,7 @@ pub(crate) async fn unit_lines(units: &[String]) -> Vec<String> {
 ///
 /// The service uses this to count the services section for its `Failed` outcome: a services section of
 /// only unreadable units counts as unreadable.
+#[must_use]
 pub fn all_unit_lines_unknown(lines: &[String]) -> bool {
     !lines.is_empty() && lines.iter().all(|line| line.contains(" unknown since - ("))
 }

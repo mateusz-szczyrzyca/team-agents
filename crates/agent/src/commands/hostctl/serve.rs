@@ -384,17 +384,13 @@ pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
         slot: Slot::new(),
         host_slot: Slot::new(),
         units: config.units().to_vec(),
-        procfs: std::env::var_os("AGENT_HOSTCTL_PROCFS")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/proc")),
+        procfs: std::env::var_os("AGENT_HOSTCTL_PROCFS").map_or_else(|| PathBuf::from("/proc"), PathBuf::from),
         sample: std::env::var("AGENT_HOSTCTL_SAMPLE_SECONDS")
             .ok()
             .and_then(|seconds| seconds.parse::<u64>().ok())
-            .map(Duration::from_secs)
-            .unwrap_or(Duration::from_secs(DEFAULT_SAMPLE_SECONDS)),
+            .map_or(Duration::from_secs(DEFAULT_SAMPLE_SECONDS), Duration::from_secs),
         disk_target: std::env::var_os("AGENT_HOSTCTL_STATVFS_PATH")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| config.agents_home().to_path_buf()),
+            .map_or_else(|| config.agents_home().to_path_buf(), PathBuf::from),
         start: stamped_start(time::UtcDateTime::now()),
         statuses: Mutex::new(StatusState::default()),
         notify: config.notify().to_vec(),

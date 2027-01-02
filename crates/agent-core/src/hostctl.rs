@@ -617,14 +617,18 @@ fn cut_to_bound(text: String) -> String {
         return text;
     }
     let budget = HOST_REPORT_MAX_BYTES - CUT_SUFFIX.len();
-    // The last whole line that fits: the head keeps up to and including the newline that closes it,
-    // so the notice stands on a line of its own. A text with no newline inside the budget is cut to
-    // its one whole section line.
-    let head = match text[..budget].rfind('\n') {
-        Some(cut) => &text[..=cut],
-        None => &text[..0],
-    };
-    format!("{head}{CUT_SUFFIX}")
+    // The whole lines that fit the budget, each with its newline: the head before the notice ends in
+    // a whole line, so the notice stands on a line of its own. A text with no whole line inside the
+    // budget is cut to the notice alone.
+    let mut body = String::new();
+    for line in text.lines() {
+        if body.len() + line.len() + 1 > budget {
+            break;
+        }
+        body.push_str(line);
+        body.push('\n');
+    }
+    format!("{body}{CUT_SUFFIX}")
 }
 
 #[cfg(test)]
