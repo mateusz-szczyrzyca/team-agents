@@ -591,7 +591,7 @@ async fn serve_connection(stream: UnixStream, service: Arc<Service>) -> Result<(
                             HostRequest::Status { from }
                             | HostRequest::Notify { from, .. }
                             | HostRequest::Restart { from, .. }
-                            | HostRequest::Rebuild { from }
+                            | HostRequest::Rebuild { from, .. }
                             | HostRequest::Host { from } => {
                                 *from = name.to_string();
                             }
@@ -777,7 +777,7 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
             // A restart that is refused for the slot is a restart the human is told about, as every restart is.
             let asked = match request {
                 HostRequest::Restart { mode, from } => Some((restart::Asked::Restart(*mode), from)),
-                HostRequest::Rebuild { from } => Some((restart::Asked::Rebuild, from)),
+                HostRequest::Rebuild { from, .. } => Some((restart::Asked::Rebuild, from)),
                 HostRequest::Status { .. } | HostRequest::Notify { .. } | HostRequest::Host { .. } => None,
             };
             if let Some((asked, from)) = asked {
@@ -805,7 +805,7 @@ async fn carry_out(request: &HostRequest, service: &Service) -> Carried {
         }),
         HostRequest::Notify { title, text, from } => notify(from, title, text, service).await,
         HostRequest::Restart { mode, from } => restart::carry_out(*mode, from, service).await,
-        HostRequest::Rebuild { from } => rebuild::carry_out(from, service).await,
+        HostRequest::Rebuild { mode, from } => rebuild::carry_out(*mode, from, service).await,
     }
 }
 

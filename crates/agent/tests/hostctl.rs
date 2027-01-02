@@ -3432,3 +3432,152 @@ async fn rebuild_refuses_when_hostctl_names_no_origin() -> Result<(), TestError>
     assert!(!mirror_of(&root).exists(), "nothing is fetched");
     Ok(())
 }
+
+/// A rebuild that restarts at once, without waiting for the blockers.
+const FORCED_REBUILD: &str = r#"{"verb":"rebuild","mode":"force","from":"tester"}"#;
+
+/// Starts `agent hostctl serve` for a rebuild as [`start_service_for_rebuild`] does, with `allow_force = true`.
+async fn start_service_for_forced_rebuild(
+    root: &Path,
+    agents_home: &Path,
+    bin: &Path,
+    build: &Path,
+) -> Result<(Child, PathBuf), TestError> {
+    let service = root.join("service");
+    let socket = service.join("hostctl.sock");
+    let config = root.join("hostctl.toml");
+    let text = configuration(&service, agents_home)
+        .replace(
+            "build = [\"true\"]",
+            &format!("build = [{:?}]", build.to_string_lossy().into_owned()),
+        )
+        .replace(
+            "notify = [\"true\"]",
+            &format!("notify = [{:?}]", root.join("notify.sh").to_string_lossy().into_owned()),
+        )
+        .replace("allow_force = false", "allow_force = true");
+    let text = format!(
+        "{text}origin = {:?}\n",
+        root.join("origin").to_string_lossy().into_owned()
+    );
+    std::fs::write(&config, text)?;
+    let child = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("serve")
+        .arg("--config")
+        .arg(&config)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.to_string_lossy()))
+        .env("XDG_STATE_HOME", root.join("state"))
+        .current_dir(root)
+        .kill_on_drop(true)
+        .spawn()?;
+    tokio::time::timeout(IO_TIMEOUT, async {
+        while !serves_privately(&socket).await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok((child, socket))
+}
+
+#[tokio::test]
+async fn rebuild_force_is_refused_without_allow_force() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, _clone) = origin_and_clone(&root)?;
+    let target = advance_origin(&origin, "two\n")?;
+    fake_podman(&bin, &bin.join("podman.log"), &format!("main-{}", short(&target)))?;
+    let (_service, socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let reply = ask_long(&socket, FORCED_REBUILD).await?;
+    assert_eq!(reply.outcome, HostOutcome::Failed, "{}", reply.text);
+    assert!(reply.text.contains("allow_force"), "{}", reply.text);
+    assert!(lines_of(&builds)?.is_empty(), "nothing is built");
+    assert_eq!(systemctl_calls(&calls)?, Vec::<String>::new(), "no unit is restarted");
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_forced_builds_and_restarts_at_once_past_a_blocker() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, _clone) = origin_and_clone(&root)?;
+    let target = advance_origin(&origin, "two\n")?;
+    fake_podman(&bin, &bin.join("podman.log"), &format!("main-{}", short(&target)))?;
+    let state = Arc::new(FakeDaemon::default());
+    state
+        .blockers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(RestartBlocker::Run { task: TASK.parse()? });
+    // A rebuild that waited for this blocker would not answer within the test's wait.
+    let daemon = tokio::spawn(serve_daemon(
+        UnixListener::bind(home.join("agent.sock"))?,
+        Arc::clone(&state),
+    ));
+    let (_service, socket) = start_service_for_forced_rebuild(&root, &home, &bin, &build).await?;
+    let reply = ask_long(&socket, FORCED_REBUILD).await;
+    stop(daemon).await?;
+    let reply = reply?;
+    assert_eq!(reply.outcome, HostOutcome::Done, "{}", reply.text);
+    assert_eq!(
+        lines_of(&builds)?,
+        vec![format!("{IMAGE}:main-{}", short(&target))],
+        "the forced rebuild builds the new commit first"
+    );
+    assert_eq!(
+        state.checks_before_status(),
+        Some(0),
+        "a forced rebuild asks no blocker before it restarts"
+    );
+    assert_eq!(
+        systemctl_calls(&calls)?,
+        vec!["--user restart team-agents-daemon.service".to_owned()]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_client_with_force_sends_the_force_mode() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let home = root.join("home");
+    std::fs::create_dir(&home)?;
+    let bin = root.join("bin");
+    let calls = bin.join("calls.log");
+    fake_systemctl(&bin, &calls)?;
+    let builds = bin.join("builds.log");
+    let build = fake_build(&bin, &builds)?;
+    let (origin, _clone) = origin_and_clone(&root)?;
+    let target = advance_origin(&origin, "two\n")?;
+    fake_podman(&bin, &bin.join("podman.log"), &format!("main-{}", short(&target)))?;
+    let (_service, _socket) = start_service_for_rebuild(&root, &home, &bin, &build).await?;
+    let output = ProcessCommand::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("hostctl")
+        .arg("rebuild")
+        .arg("--force")
+        .arg("--config")
+        .arg(root.join("hostctl.toml"))
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.to_string_lossy()))
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("force is not allowed"), "{stdout}");
+    assert!(lines_of(&builds)?.is_empty(), "nothing is built");
+    Ok(())
+}
