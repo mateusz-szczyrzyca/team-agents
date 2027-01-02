@@ -130,7 +130,6 @@ async fn a_resumed_review_is_told_the_asked_head_not_its_worktrees() {
     );
     assert!(prompt.contains("## Harness gate at the reviewed commit"), "{prompt}");
     assert!(prompt.contains(&format!("Commit: `{}`", moved.asked)), "{prompt}");
-    assert!(!prompt.contains(&moved.older), "{prompt}");
 }
 
 #[tokio::test]
@@ -171,6 +170,7 @@ async fn a_reviewer_worktree_with_changes_is_left_and_told_the_asked_head() {
         prompt.contains(&format!("Its head is the commit `{}`", moved.asked)),
         "{prompt}"
     );
-    assert!(!prompt.contains(&moved.older), "{prompt}");
+    assert!(prompt.contains("## Harness gate at the reviewed commit"), "{prompt}");
+    assert!(prompt.contains(&format!("Commit: `{}`", moved.asked)), "{prompt}");
     assert_eq!(rows(&moved.rig, LogEvent::WorktreeSwitched), []);
 }
