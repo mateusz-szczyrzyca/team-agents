@@ -375,6 +375,9 @@ fn share(part: u64, total: u64) -> f64 {
 /// The most bytes of the machine's test lock file that the reader reads.
 const TEST_LOCK_READ_LIMIT: u64 = 4 * 1024;
 
+/// The most characters of a holder's `label=` value that the report shows.
+const LABEL_MAX_CHARS: usize = 64;
+
 /// The most seconds `podman image inspect` or `git ls-remote` may take.
 const LIVE_SECONDS: u64 = 10;
 
@@ -464,8 +467,8 @@ async fn run_bounded(program: &str, args: &[&str], seconds: u64) -> Result<Strin
 /// comes back.
 ///
 /// # Errors
-/// When the lock file exists but cannot be read, or is larger than the reader's 4 KiB bound; the
-/// reason names no path.
+/// When the lock file exists but cannot be read, is not text, is larger than the reader's 4 KiB
+/// bound, or its time cannot be read; the reason names no path.
 pub async fn test_lock_facts(path: &Path) -> Result<TestLockFacts, String> {
     let Some(text) = read_test_lock(path).await? else {
         return Ok(TestLockFacts { holder: None });
@@ -479,13 +482,28 @@ pub async fn test_lock_facts(path: &Path) -> Result<TestLockFacts, String> {
 /// # Errors
 /// When the lock file's age could not be read: the report invents no age for the holder.
 fn lock_holder(text: &str, minutes: Option<u64>) -> Result<TestLockHolder, String> {
-    let label = field(text, "label").unwrap_or_else(|| String::from("unknown"));
-    let task = field(text, "dir").and_then(|dir| task_id(&dir));
+    let minutes = minutes.ok_or_else(|| String::from("the test lock file has no readable modification time"))?;
     Ok(TestLockHolder {
-        label,
-        task,
-        minutes: minutes.unwrap_or(0),
+        label: label(text),
+        task: field(text, "dir").and_then(|dir| task_id(&dir)),
+        minutes,
     })
+}
+
+/// The holder's label, from the `label=` line: at most [`LABEL_MAX_CHARS`] printable characters.
+/// `unknown` when the file names no label or no printable character of one.
+fn label(text: &str) -> String {
+    let bounded: String = field(text, "label")
+        .unwrap_or_default()
+        .chars()
+        .filter(|character| character.is_ascii_graphic() || *character == ' ')
+        .take(LABEL_MAX_CHARS)
+        .collect();
+    if bounded.is_empty() {
+        String::from("unknown")
+    } else {
+        bounded
+    }
 }
 
 /// The text of the lock file at `path`, bounded to [`TEST_LOCK_READ_LIMIT`]; `None` when there is no
