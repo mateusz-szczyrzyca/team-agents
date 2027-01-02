@@ -22,7 +22,7 @@ const PROC_FILE_LIMIT: u64 = 4 * 1024 * 1024;
 
 /// Errors during machine observation.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum MachineError {
+pub(crate) enum MachineError {
     /// An I/O error occurred reading a path.
     #[error("cannot read {}", path.display())]
     Io {
@@ -195,15 +195,15 @@ struct DescendantProcess {
 #[derive(Debug, Default)]
 pub(crate) struct MemoryFacts {
     /// Total usable physical memory in bytes.
-    total_bytes: Option<u64>,
+    pub(crate) total_bytes: Option<u64>,
     /// Available memory in bytes.
-    available_bytes: Option<u64>,
+    pub(crate) available_bytes: Option<u64>,
     /// Total swap in bytes.
-    swap_total: Option<u64>,
+    pub(crate) swap_total: Option<u64>,
     /// Free swap in bytes.
-    swap_free: Option<u64>,
+    pub(crate) swap_free: Option<u64>,
     /// Whether swap fields were present and readable in meminfo.
-    swap_available: bool,
+    pub(crate) swap_available: bool,
 }
 
 /// Diagnostic filesystem statistics for assessment and summary.

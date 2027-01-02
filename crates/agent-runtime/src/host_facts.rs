@@ -2,7 +2,8 @@
 //!
 //! It reuses the readers of [`crate::debug::machine`], from an injectable procfs root, an injectable
 //! statvfs provider and an injectable sample window, so that tests read a fake procfs and never the
-//! real machine's numbers.
+//! real machine's numbers. A section that cannot be read comes back as the reason for its
+//! `not readable` line; the other sections are still given.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -11,54 +12,317 @@ use std::time::Duration;
 use agent_core::hostctl::{CpuFacts, DiskFacts, LoadFacts, MemoryFacts};
 
 use crate::debug::machine::StatvfsProvider;
+use crate::process::error_chain;
 
-/// A reader of the RED commit that returns a wrong value: the GREEN commit replaces it and its text.
-fn stub() -> String {
-    "the host facts reader is not written yet".to_owned()
-}
+/// A GiB in bytes, for the GiB the report shows.
+const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+/// The most bytes of an `str` field of a procfs file that a reader reads.
+const PROCFS_READ_LIMIT: u64 = 1024 * 1024;
+
+/// The most seconds `systemctl show` may take before its unit line is a failure.
+const SYSTEMCTL_SHOW_SECONDS: u64 = 10;
 
 /// The load averages of the host, from `loadavg`, and its CPU count.
 ///
 /// # Errors
 /// When `loadavg` cannot be read or parsed: the reason is one line for the report.
 pub(crate) async fn load_facts(procfs: &Path) -> Result<LoadFacts, String> {
-    Err(stub())
+    let (one, five, fifteen) = crate::debug::machine::read_loadavg(procfs).await.map_err(|error| {
+        format!(
+            "cannot read {}: {}",
+            procfs.join("loadavg").display(),
+            error_chain(&error)
+        )
+    })?;
+    let cpus = std::thread::available_parallelism()
+        .map_err(|error| format!("cannot count the CPUs: {}", error_chain(&error)))?;
+    let cpus = u32::try_from(cpus.get()).map_err(|_| "the CPU count does not fit into u32".to_owned())?;
+    Ok(LoadFacts {
+        one,
+        five,
+        fifteen,
+        cpus,
+    })
 }
 
-/// The memory and swap of the host in GiB, from `meminfo`.
+/// The memory and swap of the host in GiB, from `meminfo`; without swap in `meminfo`, both swap
+/// values are 0.
 ///
 /// # Errors
 /// When `meminfo` cannot be read, lacks a needed field or has a value that is not a count.
 pub(crate) async fn memory_facts(procfs: &Path) -> Result<MemoryFacts, String> {
-    Err(stub())
+    let bytes = crate::debug::machine::read_meminfo(procfs).await.map_err(|error| {
+        format!(
+            "cannot read {}: {}",
+            procfs.join("meminfo").display(),
+            error_chain(&error)
+        )
+    })?;
+    let total_gib = bytes.total_bytes;
+    let available_gib = bytes.available_bytes;
+    let Some(total_bytes) = total_gib else {
+        return Err("MemTotal is not in meminfo".to_owned());
+    };
+    let Some(available_bytes) = available_gib else {
+        return Err("MemAvailable is not in meminfo".to_owned());
+    };
+    let used_bytes = total_bytes.checked_sub(available_bytes);
+    let Some(used_bytes) = used_bytes else {
+        return Err(format!(
+            "MemAvailable {} is above MemTotal {} in meminfo",
+            available_bytes, total_bytes
+        ));
+    };
+    let (swap_used_bytes, swap_total_bytes) = match (bytes.swap_total, bytes.swap_free) {
+        (Some(total), Some(free)) if free <= total => (total - free, total),
+        (Some(_), Some(_)) => return Err("SwapFree is above SwapTotal in meminfo".to_owned()),
+        (Some(_), None) => return Err("SwapFree is not in meminfo".to_owned()),
+        (None, Some(_)) => return Err("SwapTotal is not in meminfo".to_owned()),
+        (None, None) => (0, 0),
+    };
+    Ok(MemoryFacts {
+        used_gib: bytes_in_gib(used_bytes),
+        total_gib: bytes_in_gib(total_bytes),
+        available_gib: bytes_in_gib(available_bytes),
+        swap_used_gib: bytes_in_gib(swap_used_bytes),
+        swap_total_gib: bytes_in_gib(swap_total_bytes),
+    })
 }
 
 /// The filesystem that holds the agent home, from the statvfs provider: free and total in GiB, and
 /// how much of it is in use.
 ///
 /// # Errors
-/// When the provider fails or the filesystem has no usable block size.
-pub(crate) async fn disk_facts(
-    home: &Path,
-    provider: Arc<dyn StatvfsProvider>,
-) -> Result<DiskFacts, String> {
-    Err(stub())
+/// When the provider fails, or the filesystem's block size is 0 (no GiB can be computed).
+pub(crate) async fn disk_facts(home: &Path, provider: Arc<dyn StatvfsProvider>) -> Result<DiskFacts, String> {
+    let task = crate::debug::machine::query_statvfs(provider, home.to_path_buf());
+    let bytes = task
+        .await
+        .map_err(|error| format!("cannot statvfs {}: {}", home.display(), error_chain(&error)))?;
+    let fragment = bytes.fragment_size;
+    if fragment == 0 {
+        return Err(format!("statvfs of {} has a block size of 0", home.display()));
+    }
+    let used_bytes = bytes
+        .total_blocks
+        .saturating_sub(bytes.available_blocks)
+        .checked_mul(fragment);
+    let free_bytes = bytes.available_blocks.checked_mul(fragment);
+    let size_bytes = bytes.total_blocks.checked_mul(fragment);
+    let (Some(used), Some(free), Some(size)) = (used_bytes, free_bytes, size_bytes) else {
+        return Err(format!("the byte counts of {} do not fit u64", home.display()));
+    };
+    if size == 0 {
+        return Err(format!("statvfs of {} reports no blocks", home.display()));
+    }
+    Ok(DiskFacts {
+        free_gib: bytes_in_gib(free),
+        size_gib: bytes_in_gib(size),
+        used_percent: share(used, size),
+    })
 }
 
-/// The CPU split over one sample window, from two reads of `stat` window apart: work and stolen
-/// time against idle and disk waits, and the processes blocked on disk at the end of the window.
+/// The CPU split of the host over one sample window, from two reads of `stat` a window apart: work
+/// and stolen time against idle and disk waits, in per cent of the window, and the processes blocked
+/// on disk at the end of the window.
 ///
-/// `wait` is what the reader does between the two reads; the real reader sleeps the window, a test
+/// `wait` is what the reader does between the two reads; in production it sleeps the window, a test
 /// rewrites its fake's `stat` there.
 ///
 /// # Errors
-/// When `stat` cannot be read twice, or its numbers are not unsigned counts.
+/// When `stat` cannot be read twice, or a number of it is not an unsigned count.
 pub(crate) async fn cpu_split(
     procfs: &Path,
     window: Duration,
     wait: impl FnOnce(Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
 ) -> Result<CpuFacts, String> {
-    Err(stub())
+    let stat = procfs.join("stat");
+    let first = read_stat(&stat).await?;
+    wait(window).await;
+    let second = read_stat(&stat).await?;
+    let busy = second
+        .work
+        .checked_sub(first.work)
+        .ok_or("the second read of stat has less work than the first")?;
+    let idle = second
+        .idle
+        .checked_sub(first.idle)
+        .ok_or("the second read of stat has less idle than the first")?;
+    let wait_ticks = second
+        .iowait
+        .checked_sub(first.iowait)
+        .ok_or("the second read of stat has less iowait than the first")?;
+    let total = busy
+        .checked_add(idle)
+        .and_then(|sum| sum.checked_add(wait_ticks))
+        .ok_or("the cpu ticks of stat do not fit u64")?;
+    if total == 0 {
+        return Err("the two reads of stat differ by no tick".to_owned());
+    }
+    Ok(CpuFacts {
+        busy_percent: share(busy, total),
+        idle_percent: share(idle, total),
+        wait_percent: share(wait_ticks, total),
+        blocked: second.blocked,
+        sample_seconds: u32::try_from(window.as_secs())
+            .map_err(|_| "the sample window does not fit u32 seconds".to_owned())?,
+    })
+}
+
+/// The counts of one read of `/proc/stat`: the ticks that work, idle and wait on disk were given.
+struct StatCounts {
+    /// `user+nice+system+irq+softirq+steal`: ticks that did not rest.
+    work: u64,
+    /// Ticks at rest.
+    idle: u64,
+    /// Ticks waiting on disk.
+    iowait: u64,
+    /// Processes blocked on disk.
+    blocked: u32,
+}
+
+/// Reads `/proc/stat`'s cpu line and its `procs_blocked`.
+///
+/// # Errors
+/// When the file cannot be read, its numbers are not unsigned ticks, or the needed fields are not there.
+async fn read_stat(path: &Path) -> Result<StatCounts, String> {
+    let text = crate::debug::machine::read_proc_string_bounded(path, PROCFS_READ_LIMIT)
+        .await
+        .map_err(|error| format!("cannot read {}: {}", path.display(), error_chain(&error)))?;
+    let mut work = None;
+    let mut idle = None;
+    let mut iowait = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("cpu  ") {
+            let numbers = rest
+                .split_whitespace()
+                .map(|number| number.parse::<u64>())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|source| format!("a cpu tick of {} is not a count: {}", path.display(), source))?;
+            if numbers.len() < 7 {
+                return Err(format!("{} names less than 7 cpu ticks", path.display()));
+            }
+            // user nice system |(0..3) irq softirq steal |(5..7): everything that is not rest.
+            let ticks = (0..3)
+                .chain(5..7)
+                .map(|i| numbers[usize::try_from(i).expect("range fits usize")]);
+            work = Some(ticks.clone().sum());
+            idle = Some(numbers[3]);
+            iowait = Some(numbers[4]);
+        }
+        if let Some(rest) = line.strip_prefix("procs_blocked ") {
+            let blocked = rest
+                .trim()
+                .parse::<u32>()
+                .map_err(|source| format!("procs_blocked of {} is not a count: {}", path.display(), source))?;
+            return Ok(StatCounts {
+                work: work.ok_or_else(|| format!("{} has no cpu line before procs_blocked", path.display()))?,
+                idle: idle.ok_or_else(|| format!("{} has no cpu line before procs_blocked", path.display()))?,
+                iowait: iowait.ok_or_else(|| format!("{} has no cpu line before procs_blocked", path.display()))?,
+                blocked,
+            });
+        }
+    }
+    Err(format!("{} has no cpu line", path.display()))
+}
+
+/// A unit's line for the services section: `<unit> <state> since <time>`, from
+/// `systemctl --user show <unit> --property=ActiveState,ActiveEnterTimestamp`; a unit that cannot be
+/// read comes back as `<unit> unknown since - (reason)`.
+///
+/// # Errors
+/// Never fails for its caller: an unreadable unit is a line of its own.
+pub(crate) async fn unit_lines(units: &[String]) -> Vec<String> {
+    let mut lines = Vec::with_capacity(units.len());
+    for unit in units {
+        lines.push(unit_line(unit).await);
+    }
+    lines
+}
+
+/// One unit's line, from `systemctl --user show` with its fixed arguments.
+async fn unit_line(unit: &str) -> String {
+    let mut command = tokio::process::Command::new("systemctl");
+    command
+        .arg("--user")
+        .arg("show")
+        .arg(unit)
+        .arg("--property=ActiveState,ActiveEnterTimestamp")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let output = match tokio::time::timeout(Duration::from_secs(SYSTEMCTL_SHOW_SECONDS), command.output()).await {
+        Ok(result) => match result {
+            Ok(output) => output,
+            Err(source) => return unknown_line(unit, &format!("cannot run systemctl show: {source}")),
+        },
+        Err(_elapsed) => {
+            return unknown_line(
+                unit,
+                &format!("systemctl show of {unit} took more than {SYSTEMCTL_SHOW_SECONDS} seconds"),
+            );
+        }
+    };
+    if output.status.success() {
+        match into_lines(unit, &String::from_utf8_lossy(&output.stdout)) {
+            Ok(line) => line,
+            Err(reason) => unknown_line(unit, &reason),
+        }
+    } else {
+        // The message shows what the program wrote; bytes that are not text show as replacement characters.
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        unknown_line(unit, &format!("systemctl show of {unit} failed: {}", stderr.trim()))
+    }
+}
+
+/// `systemctl show`'s output into the unit's line.
+///
+/// # Errors
+/// When the output names no state and no timestamp, or its PropertiesEnd is not last.
+fn into_lines(unit: &str, stdout: &str) -> Result<String, String> {
+    let mut state = None;
+    let mut since = None;
+    for line in stdout.lines() {
+        if let Some(rest) = line.strip_prefix("ActiveState=") {
+            state = Some(rest.trim().to_owned());
+        }
+        if let Some(rest) = line.strip_prefix("ActiveEnterTimestamp=") {
+            since = Some(rest.trim().to_owned());
+        }
+        if line == "PropertiesEnd" {
+            break;
+        }
+    }
+    let (Some(state), Some(since)) = (state, since) else {
+        return Err(String::from(
+            "systemctl show named no ActiveState and no ActiveEnterTimestamp",
+        ));
+    };
+    Ok(format!("{unit} {state} since {since}"))
+}
+
+/// The line of a unit whose service facts could not be read.
+fn unknown_line(unit: &str, reason: &str) -> String {
+    format!("{unit} unknown since - ({})", reason.lines().next().unwrap_or(""))
+}
+
+/// A byte count as GiB: bytes above 2^53 come back rounded, but such a count no filesystem reports.
+fn bytes_in_gib(bytes: u64) -> f64 {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "no filesystem reports so many bytes that rounding at 2^53 matters"
+    )]
+    let value = bytes as f64;
+    value / GIB
+}
+
+/// `part` of `total` in per cent, one tick of precision in the floats only.
+fn share(part: u64, total: u64) -> f64 {
+    #[expect(clippy::cast_precision_loss, reason = "tick counts never pass 2^53")]
+    let part = part as f64;
+    #[expect(clippy::cast_precision_loss, reason = "tick counts never pass 2^53")]
+    let total = total as f64;
+    part / total * 100.0
 }
 
 #[cfg(test)]
