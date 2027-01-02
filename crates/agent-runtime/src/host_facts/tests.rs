@@ -11,6 +11,7 @@ use agent_core::hostctl::{
 use crate::debug::machine::{StatvfsProvider, StatvfsStats};
 
 use super::into_lines;
+use super::run_bounded;
 use super::{SIZES_REMEASURE, SizesCache, disk_facts, load_facts, memory_facts, sample_window, test_lock_facts};
 
 /// Writes a procfs file with `content` in `root`.
@@ -1144,4 +1145,36 @@ fn install(test_lock: TestLockFacts) -> agent_core::hostctl::HostInstallFacts {
             measured_minutes: 0,
         }),
     }
+}
+
+/// A helper command that prints far more than the cap keeps comes back as its reason, not whole: a
+/// surprising writer must not fill the report's memory with its output.
+#[tokio::test]
+async fn a_helper_that_prints_over_the_cap_is_rejected() {
+    // 256 KiB, well over the helper's bound.
+    let script = "dd if=/dev/zero bs=1024 count=256 2>/dev/null | tr '\\0' 'a'";
+    let result = run_bounded("sh", &["-c", script], 10).await;
+    assert!(
+        result.is_err(),
+        "output past the helper's byte cap must be rejected, not returned whole"
+    );
+}
+
+/// A helper that runs past its bound is killed with its whole process group: a background process
+/// it started behind itself does not outlive it and does not run.
+#[tokio::test]
+async fn a_helper_over_its_bound_is_killed_with_its_process_group() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let sentinel = dir.path().join("survived");
+    // The background `sh` writes the sentinel a second after the leader's bound: only a kill of the
+    // whole group, not just of the leader, reaches it.
+    let script = format!("( sleep 2; : > '{}' ) & sleep 30", sentinel.display());
+    let result = run_bounded("sh", &["-c", script.as_str()], 1).await;
+    assert!(result.is_err(), "a helper past its bound must come back as its reason");
+    // Long enough for a surviving background process to write the sentinel.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        !sentinel.exists(),
+        "the background process of a timed-out helper must be killed with it"
+    );
 }
