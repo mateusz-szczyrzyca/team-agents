@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.523.0 · agent-core 0.438.0 · agent-runtime 0.332.0 — 02.01.2027 — PR #1360
+
+### New features
+- [agent] [agent-core] [agent-runtime] `agent hostctl host` also lists the five processes that used the most CPU and the five that wrote the most to disk in the last second, with the task they belong to.
+
 ## agent 0.522.0 — 02.01.2027 — PR #1371
 
 ### Bug fixes

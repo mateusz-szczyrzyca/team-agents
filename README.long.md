@@ -2721,6 +2721,17 @@ order:
 - `load: 1m <a> 5m <b> 15m <c> · cpus <n>`
 - `cpu over 1 s: busy <u>% · idle <i>% · waiting on disk <w>% · blocked on disk <d> processes` — two reads of
   `/proc/stat` one second apart.
+- `top cpu:` the five processes with the most cpu ticks in the same window, largest first
+  (`<comm> <pct>% cpu [task <id>]`; a process counts per cent of one processor, like `top`), from two reads of each
+  `/proc/<pid>/stat`, `comm`, `io` and command line (or the target of its working directory) a second apart; a
+  process that appears or ends inside the window is left out, an unreadable one is skipped silently, and a line
+  `processes: <k> not readable` says how many were skipped when it is above zero. A task id is the first
+  `task-\d{8}-\d{6}-[a-z0-9]{4}` in the process's command line, else in the target of its working directory, and
+  nothing else of either is kept. The sections are omitted when a process carries no window: a report with no top
+  line has no section for them either (empty tops print no header), and a top section that cannot be read at all
+  prints `top processes: not readable (<reason>)`.
+- `top disk writes:` the five processes that wrote the most to disk over the same window, largest first
+  (`<comm> <MB/s> MB/s written [task <id>]`), from the `write_bytes` line of each `/proc/<pid>/io`.
 - `memory: <used> of <total> GiB used, <available> GiB available · swap <used> of <total> GiB used`
 - `disk: <free> GiB free of <size> GiB (<pct>% used) on the filesystem of AGENTS_HOME`
 - `services:` one line per unit of `hostctl.toml`'s `units` (`<unit> <ActiveState> since <time>`, from
