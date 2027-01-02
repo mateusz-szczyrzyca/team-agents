@@ -26,7 +26,6 @@ const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 const PROCFS_READ_LIMIT: u64 = 1024 * 1024;
 
 /// The CPU split and the process rankings of one sample window.
-/// The CPU split and the process rankings of one sample window.
 pub(crate) struct SampleFacts {
     /// The CPU split over the window, or its reason.
     pub(crate) cpu: Result<CpuFacts, String>,
