@@ -535,7 +535,7 @@ pub struct DiskFacts {
     pub used_percent: f64,
 }
 
-/// The five processes of the host that used the most CPU over the sample window, largest first.
+/// One of the processes of the host that used the most CPU over the sample window, largest first.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TopCpuProcess {
     /// The program name, from `/proc/<pid>/comm`, trimmed.
@@ -546,7 +546,7 @@ pub struct TopCpuProcess {
     pub task: Option<String>,
 }
 
-/// The five processes of the host that wrote the most to disk over the sample window, largest first.
+/// One of the processes of the host that wrote the most to disk over the sample window, largest first.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TopDiskProcess {
     /// The program name, from `/proc/<pid>/comm`, trimmed.
