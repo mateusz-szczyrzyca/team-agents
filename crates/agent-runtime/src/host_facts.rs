@@ -1,4 +1,6 @@
-//! The facts of the host for `agent hostctl host`: load, CPU, memory, disk and the services.
+//! The facts of the host for `agent hostctl host`: load, CPU, memory, disk, the services, the running
+//! image against `origin/main`, the machine's test lock and the sizes of the build directory and the
+//! history.
 //!
 //! It reuses the readers of `crate::debug::machine` (kept `pub(crate)`; the statvfs provider and its
 //! system default are re-exported here), from an injectable procfs root, an injectable
@@ -7,10 +9,12 @@
 //! `not readable` line; the other sections are still given.
 
 use std::path::Path;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
-use agent_core::hostctl::{CpuFacts, DiskFacts, LoadFacts, MemoryFacts};
+use agent_core::hostctl::{
+    CpuFacts, DiskFacts, LiveFacts, LoadFacts, MemoryFacts, SizeFacts, SizesFacts, TestLockFacts, TestLockHolder,
+};
 
 /// The statvfs provider and its system default: `debug::machine` keeps the items `pub(crate)`, this
 /// module is the one public way in for the callers that gather facts (`agent`'s service) and their
@@ -371,6 +375,9 @@ fn share(part: u64, total: u64) -> f64 {
 /// The most bytes of the machine's test lock file that the reader reads.
 const TEST_LOCK_READ_LIMIT: u64 = 4 * 1024;
 
+/// The most seconds `podman image inspect` or `git ls-remote` may take.
+const LIVE_SECONDS: u64 = 10;
+
 /// How long a measurement of the `sizes` section is kept before it is measured again.
 pub const SIZES_REMEASURE: Duration = Duration::from_mins(10);
 
@@ -378,22 +385,190 @@ pub const SIZES_REMEASURE: Duration = Duration::from_mins(10);
 /// `git ls-remote`, both with fixed arguments from `hostctl.toml` and a ten-second bound.
 ///
 /// A half that cannot be read is its reason in the struct; the other half still comes back.
-pub async fn live_facts(image: &str, origin: Option<&str>) -> agent_core::hostctl::LiveFacts {
-    // RED stub: the two programs are not run yet.
-    let _ = image;
-    agent_core::hostctl::LiveFacts {
-        running: Ok(String::new()),
-        origin: origin.map(|_| Ok(String::new())),
+pub async fn live_facts(image: &str, origin: Option<&str>) -> LiveFacts {
+    let running = running_tag(image).await;
+    let origin = match origin {
+        None => None,
+        Some(url) => Some(origin_main(url).await),
+    };
+    LiveFacts { running, origin }
+}
+
+/// The tag of the running image (`main-<sha>`), from the `:latest` reference's `RepoTags`.
+///
+/// # Errors
+/// When `podman image inspect` cannot run, fails, or prints no `main-<sha>` tag.
+async fn running_tag(image: &str) -> Result<String, String> {
+    let reference = format!("{image}:latest");
+    let stdout = run_bounded(
+        "podman",
+        &["image", "inspect", "--format", "{{json .RepoTags}}", reference.as_str()],
+        LIVE_SECONDS,
+    )
+    .await?;
+    let tags: Vec<String> = serde_json::from_str(stdout.trim())
+        .map_err(|source| format!("podman image inspect printed no list of tags: {source}"))?;
+    tags.iter()
+        .find_map(|tag| {
+            // The tag's own name is after the last colon of the reference; a registry port also has
+            // a colon, so the last one is the tag separator.
+            let short = tag.rsplit(':').next()?;
+            short.starts_with("main-").then(|| short.to_owned())
+        })
+        .ok_or_else(|| format!("the image {reference} has no main-<sha> tag"))
+}
+
+/// The commit `refs/heads/main` names on the origin, from `git ls-remote`.
+///
+/// # Errors
+/// When `git ls-remote` cannot run, fails, or prints no `refs/heads/main`.
+async fn origin_main(url: &str) -> Result<String, String> {
+    let stdout = run_bounded("git", &["ls-remote", url, "refs/heads/main"], LIVE_SECONDS).await?;
+    for line in stdout.lines() {
+        let mut fields = line.split_whitespace();
+        if let (Some(sha), Some(reference)) = (fields.next(), fields.next())
+            && reference == "refs/heads/main"
+        {
+            return Ok(sha.to_owned());
+        }
     }
+    Err("git ls-remote printed no refs/heads/main".to_owned())
+}
+
+/// Runs `program` with `args` — never through a shell — and returns its stdout, bounded to `seconds`.
+///
+/// # Errors
+/// When the program cannot run, fails, or runs past `seconds`. The program's own stderr is logged
+/// and kept out of the reason.
+async fn run_bounded(program: &str, args: &[&str], seconds: u64) -> Result<String, String> {
+    let mut command = tokio::process::Command::new(program);
+    command.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    let output = match tokio::time::timeout(Duration::from_secs(seconds), command.output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(source)) => return Err(format!("cannot run {program}: {source}")),
+        Err(_elapsed) => return Err(format!("{program} took more than {seconds} seconds")),
+    };
+    if !output.status.success() {
+        tracing::debug!(
+            program,
+            stderr = %String::from_utf8_lossy(&output.stderr).trim(),
+            "the helper command of the host report failed"
+        );
+        return Err(format!("{program} failed"));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// The holder of the machine's test lock, from the lock file at `path`: its label, the task id its
 /// `dir=` line names and the age of the file. No path of the lock file or of the holder's directory
 /// comes back.
-pub async fn test_lock_facts(path: &Path) -> agent_core::hostctl::TestLockFacts {
-    // RED stub: the lock file is never read.
-    let _ = path;
-    agent_core::hostctl::TestLockFacts { holder: None }
+///
+/// # Errors
+/// When the lock file exists but cannot be read, or is larger than [`TEST_LOCK_READ_LIMIT`]; the
+/// reason names no path.
+pub async fn test_lock_facts(path: &Path) -> Result<TestLockFacts, String> {
+    let Some(text) = read_test_lock(path).await? else {
+        return Ok(TestLockFacts { holder: None });
+    };
+    let label = field(&text, "label").unwrap_or_else(|| String::from("unknown"));
+    let task = field(&text, "dir").and_then(|dir| task_id(&dir));
+    Ok(TestLockFacts {
+        holder: Some(TestLockHolder {
+            label,
+            task,
+            minutes: age_minutes(path).await.unwrap_or(0),
+        }),
+    })
+}
+
+/// The text of the lock file at `path`, bounded to [`TEST_LOCK_READ_LIMIT`]; `None` when there is no
+/// file, so the lock is free.
+///
+/// # Errors
+/// When the file cannot be read or is larger than the bound; the reason names no path.
+async fn read_test_lock(path: &Path) -> Result<Option<String>, String> {
+    let file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(format!("cannot open the test lock file: {source}")),
+    };
+    let mut limited = tokio::io::AsyncReadExt::take(file, TEST_LOCK_READ_LIMIT.saturating_add(1));
+    let mut bytes = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut limited, &mut bytes)
+        .await
+        .map_err(|source| format!("cannot read the test lock file: {source}"))?;
+    let read = u64::try_from(bytes.len()).map_err(|_conversion| String::from("the test lock read is too large"))?;
+    if read > TEST_LOCK_READ_LIMIT {
+        return Err(format!(
+            "the test lock file is larger than {TEST_LOCK_READ_LIMIT} bytes"
+        ));
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_not_utf8| String::from("the test lock file is not text"))
+}
+
+/// The value of the first `<name>=` line of the lock file, when it has one.
+fn field(text: &str, name: &str) -> Option<String> {
+    let prefix = format!("{name}=");
+    text.lines()
+        .find_map(|line| line.strip_prefix(prefix.as_str()).map(str::to_owned))
+}
+
+/// How many whole minutes ago `path` was last written; `None` when its time cannot be read.
+async fn age_minutes(path: &Path) -> Option<u64> {
+    let modified = tokio::fs::metadata(path).await.ok()?.modified().ok()?;
+    let age = SystemTime::now().duration_since(modified).unwrap_or_default();
+    Some(age.as_secs() / 60)
+}
+
+/// The id of the task named in a holder's `dir=` line, in the shape `task-<8 digits>-<6 digits>-<4
+/// lowercase alphanumerics>`; `None` when the line names none. Nothing else of the path comes back.
+fn task_id(dir: &str) -> Option<String> {
+    for (start, _) in dir.match_indices("task-") {
+        let rest = dir.get(start..)?;
+        if let Some(length) = task_id_len(rest) {
+            return dir.get(start..start.checked_add(length)?).map(str::to_owned);
+        }
+    }
+    None
+}
+
+/// The length of a task id at the start of `text`, when `text` starts with one.
+fn task_id_len(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if !text.starts_with("task-") {
+        return None;
+    }
+    let mut index = skip_digits(bytes, "task-".len(), 8)?;
+    if bytes.get(index)? != &b'-' {
+        return None;
+    }
+    index = skip_digits(bytes, index + 1, 6)?;
+    if bytes.get(index)? != &b'-' {
+        return None;
+    }
+    index += 1;
+    for _ in 0..4 {
+        let byte = *bytes.get(index)?;
+        if !(byte.is_ascii_lowercase() || byte.is_ascii_digit()) {
+            return None;
+        }
+        index += 1;
+    }
+    Some(index)
+}
+
+/// Advances past `count` ASCII digits at `bytes[start..]`; `None` when fewer than `count` follow.
+fn skip_digits(bytes: &[u8], start: usize, count: usize) -> Option<usize> {
+    let mut index = start;
+    for _ in 0..count {
+        if !bytes.get(index)?.is_ascii_digit() {
+            return None;
+        }
+        index += 1;
+    }
+    Some(index)
 }
 
 /// The service's memory of the last `sizes` measurement: the walk runs at most once every
@@ -401,7 +576,7 @@ pub async fn test_lock_facts(path: &Path) -> agent_core::hostctl::TestLockFacts 
 #[derive(Debug, Default)]
 pub struct SizesCache {
     /// The last measurement and its moment, when one was taken.
-    last: std::sync::Mutex<Option<(Instant, agent_core::hostctl::SizesFacts)>>,
+    last: std::sync::Mutex<Option<(Instant, SizesFacts)>>,
 }
 
 impl SizesCache {
@@ -413,25 +588,89 @@ impl SizesCache {
 
     /// The sizes of `home` at `now`: the last measurement when it is younger than [`SIZES_REMEASURE`],
     /// otherwise a fresh walk.
-    pub async fn sizes(
-        &self,
-        now: Instant,
-        home: &Path,
-    ) -> Result<agent_core::hostctl::SizesFacts, String> {
-        // RED stub: nothing is measured.
-        let _ = (now, home);
-        Ok(agent_core::hostctl::SizesFacts {
-            verify: agent_core::hostctl::SizeFacts {
-                gib: 0.0,
-                complete: true,
-            },
-            history: agent_core::hostctl::SizeFacts {
-                gib: 0.0,
-                complete: true,
-            },
+    ///
+    /// # Errors
+    /// When a build directory cannot be walked or a history file cannot be read.
+    pub async fn sizes(&self, now: Instant, home: &Path) -> Result<SizesFacts, String> {
+        if let Some(facts) = self.cached(now) {
+            return Ok(facts);
+        }
+        let facts = SizesFacts {
+            verify: walk_size(&home.join("verify")).await?,
+            history: history_size(home).await?,
             measured_minutes: 0,
-        })
+        };
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some((now, facts.clone()));
+        Ok(facts)
     }
+
+    /// The remembered measurement at `now` when it is younger than [`SIZES_REMEASURE`], with its age
+    /// filled in; `None` when there is none or it is old enough to measure again.
+    fn cached(&self, now: Instant) -> Option<SizesFacts> {
+        let guard = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let (taken, facts) = guard.as_ref()?;
+        let age = now.saturating_duration_since(*taken);
+        if age >= SIZES_REMEASURE {
+            return None;
+        }
+        let mut facts = facts.clone();
+        facts.measured_minutes = age.as_secs() / 60;
+        Some(facts)
+    }
+}
+
+/// The size of one directory in GiB, from the bounded walk; `complete` is `false` when the walk
+/// stopped at its bound, so the size is a lower bound.
+///
+/// # Errors
+/// When the walk fails; the reason names no path and the detail is logged.
+async fn walk_size(path: &Path) -> Result<SizeFacts, String> {
+    let size = crate::debug::machine::directory_size_capped(path)
+        .await
+        .map_err(|error| {
+            tracing::debug!(
+                path = %path.display(),
+                reason = %error_chain(&error),
+                "the size walk of a build directory failed"
+            );
+            String::from("cannot measure a build directory")
+        })?;
+    Ok(SizeFacts {
+        gib: bytes_in_gib(size.bytes),
+        complete: size.complete,
+    })
+}
+
+/// `history.db` and `history.db-wal` of `home` together, in GiB; a file that does not exist counts as
+/// no bytes.
+///
+/// # Errors
+/// When an existing file cannot be read; the reason names no path and the detail is logged.
+async fn history_size(home: &Path) -> Result<SizeFacts, String> {
+    let mut bytes = 0_u64;
+    for name in ["history.db", "history.db-wal"] {
+        let path = home.join(name);
+        match tokio::fs::metadata(&path).await {
+            Ok(meta) => {
+                bytes = bytes
+                    .checked_add(meta.len())
+                    .ok_or_else(|| String::from("the history is larger than u64 bytes"))?;
+            }
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                tracing::debug!(
+                    path = %path.display(),
+                    reason = %source,
+                    "the size of a history file could not be read"
+                );
+                return Err(String::from("cannot read the history"));
+            }
+        }
+    }
+    Ok(SizeFacts {
+        gib: bytes_in_gib(bytes),
+        complete: true,
+    })
 }
 
 /// Gathers every section of the host report in one struct: the readers run one after another.
