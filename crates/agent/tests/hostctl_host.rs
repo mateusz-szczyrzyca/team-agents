@@ -876,8 +876,11 @@ fn write_pid_dirs(procfs: &Path) -> Result<(), TestError> {
     let cargo = procfs.join("100");
     std::fs::create_dir_all(&cargo)?;
     std::fs::write(cargo.join("comm"), "cargo\n")?;
-    std::fs::write(cargo.join("stat"), "100 (cargo) R 1 1 1 1 1 0 1 1 1 1 0 0\n")?;
-    std::fs::write(cargo.join("io"), "write_bytes 0\n")?;
+    std::fs::write(
+        cargo.join("stat"),
+        "100 (cargo) R 1 1 1 1 1 0 1 1 1 1 0 0 0 0 0 0 0 0 0\n",
+    )?;
+    std::fs::write(cargo.join("io"), "write_bytes: 0\n")?;
     std::fs::write(
         cargo.join("cmdline"),
         "/usr/bin/cargo\u{0}test\u{0}--x\u{0}/home/u/agents/tasks/task-20270101-010203-ab12/x\u{0}SECRET=1\u{0}",
@@ -885,13 +888,19 @@ fn write_pid_dirs(procfs: &Path) -> Result<(), TestError> {
     let writer = procfs.join("200");
     std::fs::create_dir_all(&writer)?;
     std::fs::write(writer.join("comm"), "writer\n")?;
-    std::fs::write(writer.join("stat"), "200 (writer) R 1 1 1 1 1 0 1 1 1 1 0 0\n")?;
-    std::fs::write(writer.join("io"), "write_bytes 0\n")?;
+    std::fs::write(
+        writer.join("stat"),
+        "200 (writer) R 1 1 1 1 1 0 1 1 1 1 0 0 0 0 0 0 0 0 0\n",
+    )?;
+    std::fs::write(writer.join("io"), "write_bytes: 0\n")?;
     std::os::unix::fs::symlink("tasks/task-20270101-010203-ab12/work", writer.join("cwd"))?;
     let opaque = procfs.join("250");
     std::fs::create_dir_all(&opaque)?;
-    std::fs::write(opaque.join("stat"), "250 (opaque) R 1 1 1 1 1 0 1 1 1 1 0 0\n")?;
-    std::fs::write(opaque.join("io"), "write_bytes 0\n")?;
+    std::fs::write(
+        opaque.join("stat"),
+        "250 (opaque) R 1 1 1 1 1 0 1 1 1 1 0 0 0 0 0 0 0 0 0\n",
+    )?;
+    std::fs::write(opaque.join("io"), "write_bytes: 0\n")?;
     Ok(())
 }
 
@@ -904,12 +913,23 @@ fn write_fake_getconf(bin: &Path) -> Result<(), TestError> {
     Ok(())
 }
 
+/// Rewrites a fake procfs file atomically: the new content goes to a temporary name in the same
+/// directory, which `rename` then moves over the old file whole. A reader that runs during the
+/// rewrite then reads either the whole old or the whole new file, never an empty one.
+fn rewrite_atomically(path: &Path, content: String) -> Result<(), std::io::Error> {
+    let temporary = path.with_extension("next");
+    std::fs::write(&temporary, content)?;
+    std::fs::rename(&temporary, path)
+}
+
 /// A mutator in the background: each 250 ms it adds 25 ticks to the cargo's stat and 1.5 MB to the
 /// writer's io, until `stop` is set. A one-second window always sees more than no step, so the two
-/// top sections are filled whatever the request's exact phase in the 250 ms of the mutator. A
-/// rewrite that fails ends the print of the delta, and the test then fails on its missing section —
-/// the fixture's fakes are its own files, so a write only fails with the test's directory gone.
-fn start_mutator(procfs: PathBuf, stop: Arc<AtomicBool>) {
+/// top sections are filled whatever the request's exact phase in the 250 ms of the mutator. The
+/// rewrites are atomic, so a reader of the service never sees a truncated file. The thread carries
+/// the number of its failed rewrites in `failures` for the caller, which joins it and answers for
+/// the rewrites; the fixture's fakes are its own files, so a rewrite only fails with the test's
+/// directory gone.
+fn start_mutator(procfs: PathBuf, stop: Arc<AtomicBool>, failures: Arc<AtomicUsize>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut ticks = 0u64;
         let mut bytes = 0u64;
@@ -917,18 +937,23 @@ fn start_mutator(procfs: PathBuf, stop: Arc<AtomicBool>) {
             std::thread::sleep(Duration::from_millis(250));
             ticks += 25;
             bytes += 1_500_000;
-            let wrote_stat = std::fs::write(
-                procfs.join("100").join("stat"),
-                format!("100 (cargo) R 1 1 1 1 1 0 1 1 1 1 {ticks} 0\n"),
+            let wrote_stat = rewrite_atomically(
+                &procfs.join("100").join("stat"),
+                format!("100 (cargo) R 1 1 1 1 1 0 1 1 1 1 {ticks} 0 0 0 0 0 0 0 0\n"),
             );
-            let wrote_io = std::fs::write(procfs.join("200").join("io"), format!("write_bytes {bytes}\n"));
-            if wrote_stat.is_err() || wrote_io.is_err() {
-                // The directory of the fixture is gone: the deltas stop, and the test fails on the
-                // missing sections rather than on a lost fixture write.
-                break;
+            let wrote_io = rewrite_atomically(&procfs.join("200").join("io"), format!("write_bytes: {bytes}\n"));
+            if let Err(_lost) = wrote_stat {
+                // A lost rewrite is a lost fixture write, not a lost assertion: the caller reads
+                // the counter and fails the test on it, with the directory of the fixture gone.
+                failures.fetch_add(1, Ordering::SeqCst);
+                return;
+            }
+            if let Err(_lost) = wrote_io {
+                failures.fetch_add(1, Ordering::SeqCst);
+                return;
             }
         }
-    });
+    })
 }
 
 /// The report of the service lists the top cpu writers and disk writers of the fake procfs with a
@@ -941,8 +966,9 @@ async fn the_report_lists_the_top_processes_taken_from_the_fake_procfs() -> Resu
     write_fake_getconf(&fixture.root.join("bin"))?;
     write_pid_dirs(&fixture.procfs)?;
     let stop = Arc::new(AtomicBool::new(false));
+    let failures = Arc::new(AtomicUsize::new(0));
     let procfs = fixture.procfs.clone();
-    start_mutator(procfs.clone(), Arc::clone(&stop));
+    let mutator = start_mutator(procfs.clone(), Arc::clone(&stop), Arc::clone(&failures));
     let mut service = start_service_with(
         &mut fixture,
         &[
@@ -953,6 +979,12 @@ async fn the_report_lists_the_top_processes_taken_from_the_fake_procfs() -> Resu
     .await?;
     let (code, report) = run_host_client(&fixture).await?;
     stop.store(true, Ordering::SeqCst);
+    mutator.join().expect("the mutator thread ends and does not panic");
+    assert_eq!(
+        failures.load(Ordering::SeqCst),
+        0,
+        "the fixture's rewrites were written"
+    );
     service.start_kill()?;
     timeout(IO_TIMEOUT, service.wait()).await??;
 
