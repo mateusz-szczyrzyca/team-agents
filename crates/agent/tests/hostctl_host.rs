@@ -160,10 +160,7 @@ async fn start_service(fixture: &mut Fixture) -> Result<Child, TestError> {
         // The fixture's procfs and the window of about 0: no report of an unreadable cpu section than
         // the one the fake's two equal reads give, and every number in the report is the fixture's,
         // not the real host's (the review's request on this file).
-        .env(
-            "AGENT_HOSTCTL_PROCFS",
-            fixture.procfs.to_string_lossy().into_owned(),
-        )
+        .env("AGENT_HOSTCTL_PROCFS", fixture.procfs.to_string_lossy().into_owned())
         .env("AGENT_HOSTCTL_SAMPLE_SECONDS", "0")
         .current_dir(&fixture.root)
         .kill_on_drop(true)
@@ -472,10 +469,13 @@ async fn host_is_answered_while_a_rebuild_holds_the_slot() -> Result<(), TestErr
     let gib = 1024.0 * 1024.0 * 1024.0;
     assert!(
         line_starting_with(&reply.text, "cpu: not readable").is_some()
-            && line_starting_with(&reply.text, &format!("memory: {:.2} of", (65_720_320.0 - 22_385_000.0) * 1024.0 / gib))
-                .is_some()
-            && line_starting_with(&reply.text, "disk: ").is_some_and(|line| line
-                .ends_with("on the filesystem of AGENTS_HOME")),
+            && line_starting_with(
+                &reply.text,
+                &format!("memory: {:.2} of", (65_720_320.0 - 22_385_000.0) * 1024.0 / gib)
+            )
+            .is_some()
+            && line_starting_with(&reply.text, "disk: ")
+                .is_some_and(|line| line.ends_with("on the filesystem of AGENTS_HOME")),
         "{}",
         reply.text
     );
