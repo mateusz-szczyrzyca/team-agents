@@ -44,7 +44,7 @@ impl Owner {
         self.restart_check_with(QueuedRuns::Start)
     }
 
-    /// The blockers of a restart now, as [`Owner::restart_check`] lists them; `queued` says whether a drain holds the
+    /// The blockers of a restart now, as `Owner::restart_check` lists them; `queued` says whether a drain holds the
     /// queued runs, which then block no restart.
     pub(super) fn restart_check_with(&self, queued: QueuedRuns) -> Reply {
         let mut facts = RestartFacts::default();
