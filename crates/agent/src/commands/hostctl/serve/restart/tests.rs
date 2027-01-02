@@ -259,9 +259,8 @@ impl FakeState {
     fn blockers(&self, now: Instant) -> Vec<RestartBlocker> {
         match &self.mode {
             Mode::Chain { running: true, .. } => vec![run_blocker()],
-            Mode::Chain { running: false, .. } | Mode::Clear => Vec::new(),
             Mode::Blocker { blocker, clears_at } if now < *clears_at => vec![blocker.clone()],
-            Mode::Blocker { .. } => Vec::new(),
+            Mode::Chain { running: false, .. } | Mode::Clear | Mode::Blocker { .. } => Vec::new(),
         }
     }
 
@@ -402,11 +401,8 @@ async fn an_older_daemon_without_drain_is_waited_for_as_before() -> Result<(), T
         wait_for_blockers(&service, None).await
     };
     stop(server).await?;
-    match result {
-        Ok(None) => {}
-        Ok(Some(reason)) => panic!("the older daemon answers the restart check: {reason}"),
-        Err(_) => panic!("the wait ends when the blocker clears"),
-    }
+    let waited = result.ok().expect("the wait ends when the blocker clears");
+    assert_eq!(waited, None, "the older daemon answers the restart check");
     let state = fake.lock().unwrap();
     assert_eq!(
         state.drain_requests,
