@@ -402,6 +402,28 @@ async fn a_drain_holds_the_queued_security_check_of_a_round_without_blocking_the
     );
 }
 
+/// A running security checker still blocks a restart during a drain: the drain holds only the queued work.
+#[tokio::test]
+async fn a_drain_keeps_a_running_security_checker_as_a_blocker() {
+    let (mut state, _round) = approved_round_with_a_queued_checker();
+    {
+        let (_, mut checker) = state.find_task_mut(&task(20)).unwrap();
+        checker.transition(TaskStatus::Running).unwrap();
+    }
+    let daemon = Daemon::new(&state, None);
+    with_github_account(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = pulls_of(&owner).await;
+
+    owner.drain_for_restart(120).unwrap();
+
+    assert_eq!(
+        answered_blockers(&owner).await,
+        vec![RestartBlocker::Run { task: task(20) }],
+        "the running checker is a blocker of its own during the drain"
+    );
+}
+
 /// Moves the tasks to `Waiting`, as a lead or a member waits for a message or a delegation: a queued task of the round
 /// would be a queued run of its own, which is not what these tests look at.
 fn waiting_for_a_report(state: &mut State, tasks: &[TaskId]) {
