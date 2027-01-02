@@ -635,13 +635,8 @@ fn not_readable(section: &str, reason: &str) -> String {
     format!("{section}: not readable ({reason})")
 }
 
-/// Formats the host facts into the answer's text: the sections in their order, an unread section named
-/// and the others kept, cut at [`HOST_REPORT_MAX_BYTES`] bytes.
-///
-/// # Errors
-/// Never returns an error: a section that cannot be read is named in the text.
-#[must_use]
-pub fn host_report(facts: &HostFacts) -> String {
+/// The lines of the sections before `services`: load, CPU, memory and disk.
+fn head_lines(facts: &HostFacts) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     match &facts.load {
         Ok(facts) => lines.push(format!(
@@ -671,14 +666,90 @@ pub fn host_report(facts: &HostFacts) -> String {
         )),
         Err(reason) => lines.push(not_readable("disk", reason)),
     }
+    lines
+}
+
+/// The lines of the `services` section: its header and one line per unit, or the reason it could not
+/// be read.
+fn services_lines(facts: &HostFacts) -> Vec<String> {
     match &facts.services {
         Ok(units) => {
-            lines.push("services:".into());
+            let mut lines = vec![String::from("services:")];
             lines.extend(units.iter().cloned());
+            lines
         }
-        Err(reason) => lines.push(not_readable("services", reason)),
+        Err(reason) => vec![not_readable("services", reason)],
     }
+}
+
+/// Formats the host facts into the answer's text: the sections in their order, an unread section named
+/// and the others kept, cut at [`HOST_REPORT_MAX_BYTES`] bytes.
+///
+/// # Errors
+/// Never returns an error: a section that cannot be read is named in the text.
+#[must_use]
+pub fn host_report(facts: &HostFacts) -> String {
+    let mut lines = head_lines(facts);
+    lines.extend(services_lines(facts));
     cut_to_bound(lines.join("\n"))
+}
+
+/// The `live` line: the running image tag and `origin/main`, each half on its own.
+fn live_line(facts: &LiveFacts) -> String {
+    let running = match &facts.running {
+        Ok(tag) => tag.clone(),
+        Err(reason) => format!("not readable ({reason})"),
+    };
+    let origin = match (&facts.running, &facts.origin) {
+        (_, None) => String::from("origin not set"),
+        (_, Some(Err(reason))) => format!("origin/main not readable ({reason})"),
+        // Without the running tag there is nothing to compare, so the origin's commit stands alone.
+        (Err(_), Some(Ok(sha))) => format!("origin/main {sha}"),
+        (Ok(tag), Some(Ok(sha))) => format!("origin/main {sha} ({})", relation(tag, sha)),
+    };
+    format!("live {running} · {origin}")
+}
+
+/// Whether the running image's tag is at the commit `origin/main` names: `same` when the tag's short
+/// sha is a prefix of the origin's commit, `ahead` otherwise.
+fn relation(tag: &str, origin: &str) -> &'static str {
+    let short = tag.strip_prefix("main-").unwrap_or(tag);
+    if !short.is_empty() && origin.starts_with(short) {
+        "same"
+    } else {
+        "ahead"
+    }
+}
+
+/// The `test lock` line: the holder with its label, the task id it names and the age, or `free`.
+fn test_lock_line(facts: &TestLockFacts) -> String {
+    let Some(holder) = &facts.holder else {
+        return String::from("test lock: free");
+    };
+    let task = holder.task.as_ref().map_or(String::new(), |task| format!(" task {task}"));
+    format!(
+        "test lock: held by {}{task} for {} min",
+        holder.label, holder.minutes
+    )
+}
+
+/// The `sizes` line: the build directory and the history, and how long ago they were measured.
+fn sizes_line(facts: &SizesFacts) -> String {
+    format!(
+        "sizes: verify {} · history {} · measured {} min ago",
+        size_text(&facts.verify),
+        size_text(&facts.history),
+        facts.measured_minutes
+    )
+}
+
+/// One size in GiB, or `more than <gib> GiB (not all counted)` when the walk hit its bound.
+fn size_text(size: &SizeFacts) -> String {
+    if size.complete {
+        format!("{:.2} GiB", size.gib)
+    } else {
+        format!("more than {:.2} GiB (not all counted)", size.gib)
+    }
 }
 
 /// Formats the host facts and the install facts into the answer's text: the same sections as
@@ -689,9 +760,21 @@ pub fn host_report(facts: &HostFacts) -> String {
 /// Never returns an error: a section that cannot be read is named in the text.
 #[must_use]
 pub fn host_report_with(facts: &HostFacts, install: &HostInstallFacts) -> String {
-    // RED stub: the three sections are not printed yet.
-    let _ = install;
-    host_report(facts)
+    let mut lines = head_lines(facts);
+    match &install.live {
+        Ok(live) => lines.push(live_line(live)),
+        Err(reason) => lines.push(not_readable("live", reason)),
+    }
+    match &install.test_lock {
+        Ok(lock) => lines.push(test_lock_line(lock)),
+        Err(reason) => lines.push(not_readable("test lock", reason)),
+    }
+    match &install.sizes {
+        Ok(sizes) => lines.push(sizes_line(sizes)),
+        Err(reason) => lines.push(not_readable("sizes", reason)),
+    }
+    lines.extend(services_lines(facts));
+    cut_to_bound(lines.join("\n"))
 }
 
 /// Cuts a text at [`HOST_REPORT_MAX_BYTES`] bytes at the end of the last whole line that fits, with
