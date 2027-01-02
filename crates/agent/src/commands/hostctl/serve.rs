@@ -368,10 +368,6 @@ pub(crate) fn clone_notice(config: &HostConfig) -> Option<String> {
     })
 }
 
-/// Serves the socket of `config` until an error stops the service.
-///
-/// # Errors
-/// [`ServeError`] when the socket cannot be made or accepts no connection, or a connection task fails.
 /// Why the sample window of `AGENT_HOSTCTL_SAMPLE_SECONDS` was refused.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SampleValueError {
@@ -394,7 +390,7 @@ pub(crate) enum SampleValueError {
 }
 
 /// The sample window the report's CPU split takes its two reads of `stat` in, from `AGENT_HOSTCTL_SAMPLE_SECONDS`:
-/// an unset variable is the live default, a set one names whole seconds. The environment namens the window only for
+/// an unset variable is the live default, a set one names whole seconds. The environment names the window only for
 /// the tests of a spawned service; a live service never has it set. An invalid set value is a start error, not a
 /// silent fallback.
 ///
@@ -414,6 +410,10 @@ pub(crate) fn sample_window(seconds: Option<&std::ffi::OsStr>) -> Result<Option<
     }
 }
 
+/// Serves the socket of `config` until an error stops the service.
+///
+/// # Errors
+/// [`ServeError`] when the socket cannot be made or accepts no connection, or a connection task fails.
 pub(crate) async fn run(config: &HostConfig) -> Result<(), ServeError> {
     if let Some(notice) = clone_notice(config) {
         tracing::warn!("{notice}");
