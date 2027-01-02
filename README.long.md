@@ -2721,11 +2721,22 @@ order:
   `/proc/stat` one second apart.
 - `memory: <used> of <total> GiB used, <available> GiB available · swap <used> of <total> GiB used`
 - `disk: <free> GiB free of <size> GiB (<pct>% used) on the filesystem of AGENTS_HOME`
+- `live <image-tag> · origin/main <sha> (<same|ahead>)` — the image tag is the running image of `hostctl.toml`'s
+  `image` (`main-<sha>`); `origin/main` is read from its configured `origin`. `same` means the hashes match; a
+  differing origin commit is marked `ahead`. The service uses `podman image inspect` and `git ls-remote` with fixed
+  arguments and a 10-second bound. With no configured origin the line says `origin not set`.
+- `test lock: free` or `test lock: held by <label> [task <task>] for <minutes> min` — reads the machine's test lock
+  (`TEST_LOCK_FILE`, or `/tmp/.make.command.lck` when unset), without exposing the lock path or the holder's working
+  directory. A missing lock file means it is free; an unreadable lock is reported as not readable.
+- `sizes: verify <GiB> GiB · history <GiB> GiB · measured <minutes> min ago` — the sizes of `AGENTS_HOME/verify/`
+  and `history.db` plus `history.db-wal`; if the verify walk reaches its bound, it says `more than <GiB> GiB (not all
+  counted)`. The service caches this measurement and walks again at most once every ten minutes.
 - `services:` one line per unit of `hostctl.toml`'s `units` (`<unit> <ActiveState> since <time>`, from
   `systemctl --user show` with fixed arguments and a 10-second bound), then
-  `agent-hostctl: this service, agent <version>, up since <time>`.
+  `agent-hostctl: this service, agent <version>, up since <time>` (the host binary's version and uptime).
 
-A fact that cannot be read prints `<section>: not readable (<reason>)`; the rest still prints. The report answers
+A fact that cannot be read prints `<section>: not readable (<reason>)`; for `live`, either half can fail while the
+other is still shown. The rest of the report still prints. The report answers
 without the service-wide slot: it is sent while a restart or a rebuild waits, and only one `host` runs at a time — a
 second one while the first gathers is `refused` (`refused: a host request is running; ask again when it is done`,
 exit `75`). A supervisor's host report is written to the room as a host action with the report as its detail; a
