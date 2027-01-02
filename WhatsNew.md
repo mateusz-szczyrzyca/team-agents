@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.526.0 · agent-core 0.440.0 · agent-runtime 0.333.0 — 02.01.2027 — PR #1361
+
+### New features
+- [agent] [agent-core] [agent-runtime] `agent hostctl host` also tells which commit runs live and whether `main` is ahead, who holds the machine's test lock and for how long, and the size of the build directories and of the history.
+
 ## agent 0.525.0 · agent-core 0.439.0 — 02.01.2027 — PR #1377
 
 ### New features

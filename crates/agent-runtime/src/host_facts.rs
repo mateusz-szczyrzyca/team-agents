@@ -1,4 +1,6 @@
-//! The facts of the host for `agent hostctl host`: load, CPU, memory, disk and the services.
+//! The facts of the host for `agent hostctl host`: load, CPU, memory, disk, the processes with the
+//! most CPU and disk writes, the services, the running image against `origin/main`, the machine's
+//! test lock and the sizes of the build directory and the history.
 //!
 //! It reuses the readers of `crate::debug::machine` (kept `pub(crate)`; the statvfs provider and its
 //! system default are re-exported here), from an injectable procfs root, an injectable
@@ -8,16 +10,19 @@
 
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
-use agent_core::hostctl::{CpuFacts, DiskFacts, LoadFacts, MemoryFacts, TopProcesses};
+use agent_core::hostctl::{
+    CpuFacts, DiskFacts, LiveFacts, LoadFacts, MemoryFacts, SizeFacts, SizesFacts, TestLockFacts, TestLockHolder,
+    TopProcesses,
+};
 
 /// The statvfs provider and its system default: `debug::machine` keeps the items `pub(crate)`, this
 /// module is the one public way in for the callers that gather facts (`agent`'s service) and their
 /// tests.
 pub use crate::debug::machine::{StatvfsProvider, StatvfsStats, default_statvfs};
-use crate::process::error_chain;
+use crate::process::{CaptureError, CaptureLimits, capture, error_chain};
 
 /// A GiB in bytes, for the GiB the report shows.
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
@@ -656,6 +661,348 @@ fn top_facts(
         cpu: lines_cpu,
         disk: lines_writes,
         unreadable,
+    })
+}
+
+/// The most bytes of the machine's test lock file that the reader reads.
+const TEST_LOCK_READ_LIMIT: u64 = 4 * 1024;
+
+/// The most characters of a holder's `label=` value that the report shows.
+const LABEL_MAX_CHARS: usize = 64;
+
+/// The most seconds `podman image inspect` or `git ls-remote` may take.
+const LIVE_SECONDS: u64 = 10;
+
+/// The most bytes of a helper command's output the host report keeps. `podman image inspect` and
+/// `git ls-remote` print a few lines; a command that prints more comes back as its reason rather than
+/// filling the report with its output.
+const HELPER_MAX_BYTES: u64 = 64 * 1024;
+
+/// How long a measurement of the `sizes` section is kept before it is measured again.
+pub const SIZES_REMEASURE: Duration = Duration::from_mins(10);
+
+/// The running image tag and the commit of `origin/main`, from `podman image inspect` and
+/// `git ls-remote`, both with fixed arguments from `hostctl.toml` and a ten-second bound.
+///
+/// A half that cannot be read is its reason in the struct; the other half still comes back.
+pub async fn live_facts(image: &str, origin: Option<&str>) -> LiveFacts {
+    let running = running_tag(image).await;
+    let origin = match origin {
+        None => None,
+        Some(url) => Some(origin_main(url).await),
+    };
+    LiveFacts { running, origin }
+}
+
+/// The tag of the running image (`main-<sha>`), from the `:latest` reference's `RepoTags`.
+///
+/// # Errors
+/// When `podman image inspect` cannot run, fails, or prints no `main-<sha>` tag.
+async fn running_tag(image: &str) -> Result<String, String> {
+    let reference = format!("{image}:latest");
+    let stdout = run_bounded(
+        "podman",
+        &["image", "inspect", "--format", "{{json .RepoTags}}", reference.as_str()],
+        LIVE_SECONDS,
+    )
+    .await?;
+    let tags: Vec<String> = serde_json::from_str(stdout.trim())
+        .map_err(|source| format!("podman image inspect printed no list of tags: {source}"))?;
+    tags.iter()
+        .find_map(|tag| {
+            // The tag's own name is after the last colon of the reference; a registry port also has
+            // a colon, so the last one is the tag separator.
+            let short = tag.rsplit(':').next()?;
+            short.starts_with("main-").then(|| short.to_owned())
+        })
+        .ok_or_else(|| format!("the image {reference} has no main-<sha> tag"))
+}
+
+/// The commit `refs/heads/main` names on the origin, from `git ls-remote`.
+///
+/// # Errors
+/// When `git ls-remote` cannot run, fails, or prints no `refs/heads/main`.
+async fn origin_main(url: &str) -> Result<String, String> {
+    let stdout = run_bounded("git", &["ls-remote", url, "refs/heads/main"], LIVE_SECONDS).await?;
+    for line in stdout.lines() {
+        let mut fields = line.split_whitespace();
+        if let (Some(sha), Some(reference)) = (fields.next(), fields.next())
+            && reference == "refs/heads/main"
+        {
+            return Ok(sha.to_owned());
+        }
+    }
+    Err("git ls-remote printed no refs/heads/main".to_owned())
+}
+
+/// Runs `program` with `args` — never through a shell — and returns its stdout, bounded to `seconds`
+/// and to [`HELPER_MAX_BYTES`].
+///
+/// # Errors
+/// When the program cannot run, fails, prints more than the byte cap, or runs past `seconds`; a
+/// program that runs past its bound is killed with its whole process group. The program's own stderr
+/// is logged and kept out of the reason.
+async fn run_bounded(program: &str, args: &[&str], seconds: u64) -> Result<String, String> {
+    let mut command = tokio::process::Command::new(program);
+    command.args(args);
+    let limits = CaptureLimits {
+        timeout: Duration::from_secs(seconds),
+        max_bytes: HELPER_MAX_BYTES,
+    };
+    let captured = match capture(command, limits).await {
+        Ok(captured) => captured,
+        Err(CaptureError::Timeout { .. }) => {
+            return Err(format!("{program} took more than {seconds} seconds"));
+        }
+        Err(source) => return Err(format!("cannot run {program}: {}", error_chain(&source))),
+    };
+    if captured.stdout.dropped > 0 || captured.stderr.dropped > 0 {
+        return Err(format!("{program} printed more than {HELPER_MAX_BYTES} bytes"));
+    }
+    if !captured.exit.succeeded() {
+        tracing::debug!(
+            program,
+            stderr = %String::from_utf8_lossy(&captured.stderr.bytes).trim(),
+            "the helper command of the host report failed"
+        );
+        return Err(format!("{program} failed"));
+    }
+    Ok(String::from_utf8_lossy(&captured.stdout.bytes).into_owned())
+}
+
+/// The holder of the machine's test lock, from the lock file at `path`: its label, the task id its
+/// `dir=` line names and the age of the file. No path of the lock file or of the holder's directory
+/// comes back.
+///
+/// # Errors
+/// When the lock file exists but cannot be read, is not text, is larger than the reader's 4 KiB
+/// bound, or its time cannot be read; the reason names no path.
+pub async fn test_lock_facts(path: &Path) -> Result<TestLockFacts, String> {
+    let Some(text) = read_test_lock(path).await? else {
+        return Ok(TestLockFacts { holder: None });
+    };
+    let holder = lock_holder(&text, age_minutes(path).await)?;
+    Ok(TestLockFacts { holder: Some(holder) })
+}
+
+/// The holder of the lock, from the text of the lock file and the age of the file.
+///
+/// # Errors
+/// When the lock file's age could not be read: the report invents no age for the holder.
+fn lock_holder(text: &str, minutes: Option<u64>) -> Result<TestLockHolder, String> {
+    let minutes = minutes.ok_or_else(|| String::from("the test lock file has no readable modification time"))?;
+    Ok(TestLockHolder {
+        label: label(text),
+        task: field(text, "dir").and_then(|dir| task_id(&dir)),
+        minutes,
+    })
+}
+
+/// The holder's label, from the `label=` line: at most [`LABEL_MAX_CHARS`] printable characters.
+/// `unknown` when the file names no label or no printable character of one.
+fn label(text: &str) -> String {
+    let bounded: String = field(text, "label")
+        .unwrap_or_default()
+        .chars()
+        .filter(|character| character.is_ascii_graphic() || *character == ' ')
+        .take(LABEL_MAX_CHARS)
+        .collect();
+    if bounded.is_empty() {
+        String::from("unknown")
+    } else {
+        bounded
+    }
+}
+
+/// The text of the lock file at `path`, bounded to [`TEST_LOCK_READ_LIMIT`]; `None` when there is no
+/// file, so the lock is free.
+///
+/// # Errors
+/// When the file cannot be read or is larger than the bound; the reason names no path.
+async fn read_test_lock(path: &Path) -> Result<Option<String>, String> {
+    let file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(format!("cannot open the test lock file: {source}")),
+    };
+    let mut limited = tokio::io::AsyncReadExt::take(file, TEST_LOCK_READ_LIMIT.saturating_add(1));
+    let mut bytes = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut limited, &mut bytes)
+        .await
+        .map_err(|source| format!("cannot read the test lock file: {source}"))?;
+    let read = u64::try_from(bytes.len()).map_err(|_conversion| String::from("the test lock read is too large"))?;
+    if read > TEST_LOCK_READ_LIMIT {
+        return Err(format!(
+            "the test lock file is larger than {TEST_LOCK_READ_LIMIT} bytes"
+        ));
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_not_utf8| String::from("the test lock file is not text"))
+}
+
+/// The value of the first `<name>=` line of the lock file, when it has one.
+fn field(text: &str, name: &str) -> Option<String> {
+    let prefix = format!("{name}=");
+    text.lines()
+        .find_map(|line| line.strip_prefix(prefix.as_str()).map(str::to_owned))
+}
+
+/// How many whole minutes ago `path` was last written; `None` when its time cannot be read.
+async fn age_minutes(path: &Path) -> Option<u64> {
+    let modified = tokio::fs::metadata(path).await.ok()?.modified().ok()?;
+    let age = SystemTime::now().duration_since(modified).unwrap_or_default();
+    Some(age.as_secs() / 60)
+}
+
+/// The id of the task named in a holder's `dir=` line, in the shape `task-<8 digits>-<6 digits>-<4
+/// lowercase alphanumerics>`; `None` when the line names none. Nothing else of the path comes back.
+fn task_id(dir: &str) -> Option<String> {
+    for (start, _) in dir.match_indices("task-") {
+        let rest = dir.get(start..)?;
+        if let Some(length) = task_id_len(rest) {
+            return dir.get(start..start.checked_add(length)?).map(str::to_owned);
+        }
+    }
+    None
+}
+
+/// The length of a task id at the start of `text`, when `text` starts with one.
+fn task_id_len(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if !text.starts_with("task-") {
+        return None;
+    }
+    let mut index = skip_digits(bytes, "task-".len(), 8)?;
+    if bytes.get(index)? != &b'-' {
+        return None;
+    }
+    index = skip_digits(bytes, index + 1, 6)?;
+    if bytes.get(index)? != &b'-' {
+        return None;
+    }
+    index += 1;
+    for _ in 0..4 {
+        let byte = *bytes.get(index)?;
+        if !(byte.is_ascii_lowercase() || byte.is_ascii_digit()) {
+            return None;
+        }
+        index += 1;
+    }
+    Some(index)
+}
+
+/// Advances past `count` ASCII digits at `bytes[start..]`; `None` when fewer than `count` follow.
+fn skip_digits(bytes: &[u8], start: usize, count: usize) -> Option<usize> {
+    let mut index = start;
+    for _ in 0..count {
+        if !bytes.get(index)?.is_ascii_digit() {
+            return None;
+        }
+        index += 1;
+    }
+    Some(index)
+}
+
+/// The service's memory of the last `sizes` measurement: the walk runs at most once every
+/// [`SIZES_REMEASURE`], and the report prints the age of the measurement it shows.
+#[derive(Debug, Default)]
+pub struct SizesCache {
+    /// The last measurement and its moment, when one was taken.
+    last: std::sync::Mutex<Option<(Instant, SizesFacts)>>,
+}
+
+impl SizesCache {
+    /// A cache with no measurement yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The sizes of `home` at `now`: the last measurement when it is younger than [`SIZES_REMEASURE`],
+    /// otherwise a fresh walk.
+    ///
+    /// # Errors
+    /// When a build directory cannot be walked or a history file cannot be read.
+    pub async fn sizes(&self, now: Instant, home: &Path) -> Result<SizesFacts, String> {
+        if let Some(facts) = self.cached(now) {
+            return Ok(facts);
+        }
+        let facts = SizesFacts {
+            verify: walk_size(&home.join("verify")).await?,
+            history: history_size(home).await?,
+            measured_minutes: 0,
+        };
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some((now, facts.clone()));
+        Ok(facts)
+    }
+
+    /// The remembered measurement at `now` when it is younger than [`SIZES_REMEASURE`], with its age
+    /// filled in; `None` when there is none or it is old enough to measure again.
+    fn cached(&self, now: Instant) -> Option<SizesFacts> {
+        let guard = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let (taken, facts) = guard.as_ref()?;
+        let age = now.saturating_duration_since(*taken);
+        if age >= SIZES_REMEASURE {
+            return None;
+        }
+        let mut facts = facts.clone();
+        facts.measured_minutes = age.as_secs() / 60;
+        Some(facts)
+    }
+}
+
+/// The size of one directory in GiB, from the bounded walk; `complete` is `false` when the walk
+/// stopped at its bound, so the size is a lower bound.
+///
+/// # Errors
+/// When the walk fails; the reason names no path and the detail is logged.
+async fn walk_size(path: &Path) -> Result<SizeFacts, String> {
+    let size = crate::debug::machine::directory_size_capped(path)
+        .await
+        .map_err(|error| {
+            tracing::debug!(
+                path = %path.display(),
+                reason = %error_chain(&error),
+                "the size walk of a build directory failed"
+            );
+            String::from("cannot measure a build directory")
+        })?;
+    Ok(SizeFacts {
+        gib: bytes_in_gib(size.bytes),
+        complete: size.complete,
+    })
+}
+
+/// `history.db` and `history.db-wal` of `home` together, in GiB; a file that does not exist counts as
+/// no bytes.
+///
+/// # Errors
+/// When an existing file cannot be read; the reason names no path and the detail is logged.
+async fn history_size(home: &Path) -> Result<SizeFacts, String> {
+    let mut bytes = 0_u64;
+    for name in ["history.db", "history.db-wal"] {
+        let path = home.join(name);
+        match tokio::fs::metadata(&path).await {
+            Ok(meta) => {
+                bytes = bytes
+                    .checked_add(meta.len())
+                    .ok_or_else(|| String::from("the history is larger than u64 bytes"))?;
+            }
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                tracing::debug!(
+                    path = %path.display(),
+                    reason = %source,
+                    "the size of a history file could not be read"
+                );
+                return Err(String::from("cannot read the history"));
+            }
+        }
+    }
+    Ok(SizeFacts {
+        gib: bytes_in_gib(bytes),
+        complete: true,
     })
 }
 

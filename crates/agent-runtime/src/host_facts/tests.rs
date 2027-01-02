@@ -2,14 +2,17 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
-use agent_core::hostctl::{CpuFacts, DiskFacts, LoadFacts, MemoryFacts, TopCpuProcess, TopDiskProcess, TopProcesses};
+use agent_core::hostctl::{
+    CpuFacts, DiskFacts, LoadFacts, MemoryFacts, TestLockFacts, TopCpuProcess, TopDiskProcess, TopProcesses,
+};
 
 use crate::debug::machine::{StatvfsProvider, StatvfsStats};
 
 use super::into_lines;
-use super::{disk_facts, load_facts, memory_facts, sample_window};
+use super::run_bounded;
+use super::{SIZES_REMEASURE, SizesCache, disk_facts, load_facts, memory_facts, sample_window, test_lock_facts};
 
 /// Writes a procfs file with `content` in `root`.
 fn write(root: &Path, name: &str, content: &str) {
@@ -886,4 +889,360 @@ async fn a_process_of_another_user_is_neither_ranked_nor_counted() {
     .expect("the process facts are read");
     assert_eq!(top.unreadable, 0, "our own processes are readable");
     assert_eq!(top.cpu.len(), 2, "{top:?}");
+}
+
+/// Writes a sparse file of `bytes` at `path`: its length is `bytes`, but no disk blocks are used.
+fn write_sparse(path: &Path, bytes: u64) {
+    let file = std::fs::File::create(path).expect("the sparse file is created");
+    file.set_len(bytes).expect("the sparse file takes its length");
+}
+
+#[tokio::test]
+async fn the_test_lock_names_its_label_task_and_age() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let lock = dir.path().join("lock");
+    std::fs::write(
+        &lock,
+        "label=rust-tests\ndir=/home/u/x/task-20261231-120000-abcd/22/verify\npid=42\npgid=42\n",
+    )
+    .expect("the fake lock is written");
+    // The lock was taken seven minutes ago: its age comes from the file's mtime.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&lock)
+        .expect("the lock is opened")
+        .set_modified(SystemTime::now() - Duration::from_mins(7))
+        .expect("the mtime is set");
+    let facts = test_lock_facts(&lock).await.expect("the lock is read");
+    let holder = facts.holder.as_ref().expect("a holder");
+    assert_eq!(holder.label, "rust-tests");
+    assert_eq!(holder.task.as_deref(), Some("task-20261231-120000-abcd"));
+    assert_eq!(holder.minutes, 7);
+
+    // The section names the label, the task and the age, and no path of the holder's directory.
+    let report = agent_core::hostctl::host_report_with(&every_section_unreadable(), &install(facts.clone()));
+    assert!(
+        report.contains("test lock: held by rust-tests task task-20261231-120000-abcd for 7 min"),
+        "{report}"
+    );
+    assert!(
+        !report.contains("/home/u"),
+        "the holder's path never reaches the report: {report}"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_lock_is_free() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let facts = test_lock_facts(&dir.path().join("no-lock-here"))
+        .await
+        .expect("a free lock is read");
+    assert_eq!(facts, TestLockFacts { holder: None });
+    let report = agent_core::hostctl::host_report_with(&every_section_unreadable(), &install(facts));
+    assert!(report.contains("test lock: free"), "{report}");
+}
+
+#[tokio::test]
+async fn an_oversized_lock_is_not_readable() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let lock = dir.path().join("lock");
+    // A lock larger than the reader's bound cannot be shown: its holder is unknown, and the section
+    // says so instead of pretending the lock is free.
+    std::fs::write(&lock, "x".repeat(5_000)).expect("the oversized lock is written");
+    let error = test_lock_facts(&lock)
+        .await
+        .expect_err("the lock is larger than the bound");
+    assert!(error.contains("larger than"), "the reason says what is wrong: {error}");
+
+    let install = agent_core::hostctl::HostInstallFacts {
+        live: Ok(agent_core::hostctl::LiveFacts {
+            running: Err("unreadable".into()),
+            origin: None,
+        }),
+        test_lock: Err(error),
+        sizes: Ok(agent_core::hostctl::SizesFacts {
+            verify: agent_core::hostctl::SizeFacts {
+                gib: 0.0,
+                complete: true,
+            },
+            history: agent_core::hostctl::SizeFacts {
+                gib: 0.0,
+                complete: true,
+            },
+            measured_minutes: 0,
+        }),
+    };
+    let report = agent_core::hostctl::host_report_with(&every_section_unreadable(), &install);
+    assert!(
+        report.contains("test lock: not readable"),
+        "an unreadable lock is named, not free: {report}"
+    );
+    assert!(
+        !report.contains(lock.to_string_lossy().as_ref()),
+        "the lock's path never reaches the report: {report}"
+    );
+}
+
+#[tokio::test]
+async fn a_lock_without_a_label_shows_unknown() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let lock = dir.path().join("lock");
+    std::fs::write(&lock, "dir=/home/u/x/task-20261231-120000-abcd/22/verify\npid=42\n")
+        .expect("the fake lock is written");
+    let facts = test_lock_facts(&lock).await.expect("the lock is read");
+    let holder = facts.holder.as_ref().expect("a holder");
+    assert_eq!(holder.label, "unknown");
+    assert_eq!(holder.task.as_deref(), Some("task-20261231-120000-abcd"));
+}
+
+#[test]
+fn a_long_label_is_bounded() {
+    let long = "y".repeat(200);
+    let text = format!("label={long}\ndir=/x\n");
+    let holder = super::lock_holder(&text, Some(0)).expect("the lock text is read");
+    assert_eq!(
+        holder.label.chars().count(),
+        64,
+        "the label is bounded: {}",
+        holder.label
+    );
+    assert!(
+        !holder.label.contains(&long),
+        "the whole label never reaches the report: {}",
+        holder.label
+    );
+}
+
+#[test]
+fn a_label_of_odd_characters_keeps_only_printable_ones() {
+    let holder = super::lock_holder("label=ok\u{7}bad\ndir=/x\n", Some(0)).expect("the lock text is read");
+    assert_eq!(holder.label, "okbad");
+}
+
+#[test]
+fn a_lock_of_only_odd_label_characters_shows_unknown() {
+    let holder = super::lock_holder("label=\u{7}\u{1b}\ndir=/x\n", Some(0)).expect("the lock text is read");
+    assert_eq!(holder.label, "unknown");
+}
+
+#[test]
+fn a_lock_without_a_readable_age_is_not_readable() {
+    let error = super::lock_holder("label=x\n", None).expect_err("the age of the lock is unknown");
+    assert!(error.contains("modification time"), "{error}");
+}
+
+#[test]
+fn task_ids_are_read_only_in_the_exact_shape() {
+    let cases = [
+        ("task-20261231-120000-abcd", Some("task-20261231-120000-abcd")),
+        (
+            "/home/u/x/task-20261231-120000-abcd/22/verify",
+            Some("task-20261231-120000-abcd"),
+        ),
+        ("task-20261231-120000-ABCD", None),
+        ("task-2026123-120000-abcd", None),
+        ("task-20261231-12000-abcd", None),
+        ("task-20261231_120000-abcd", None),
+        ("/home/u/x/build/22", None),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(super::task_id(text).as_deref(), expected, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_lock_of_exactly_the_bound_is_read() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let lock = dir.path().join("lock");
+    let head = "label=x\n";
+    // Exactly the reader's 4 KiB bound is still read; one byte more is refused.
+    std::fs::write(&lock, format!("{head}{}", "y".repeat(4096 - head.len()))).expect("the lock is written");
+    let facts = test_lock_facts(&lock).await.expect("a lock of the bound is read");
+    assert!(facts.holder.is_some());
+
+    std::fs::write(&lock, format!("{head}{}", "y".repeat(4097 - head.len()))).expect("the lock is written");
+    let error = test_lock_facts(&lock)
+        .await
+        .expect_err("a lock one byte over the bound is refused");
+    assert!(error.contains("larger than"), "{error}");
+}
+
+#[tokio::test]
+async fn a_lock_that_is_not_text_is_not_readable() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let lock = dir.path().join("lock");
+    std::fs::write(&lock, b"label=\xff\xfe\n").expect("the lock is written");
+    let error = test_lock_facts(&lock)
+        .await
+        .expect_err("bytes that are not text are refused");
+    assert!(error.contains("not text"), "{error}");
+}
+
+#[tokio::test]
+async fn sizes_are_measured_once_in_ten_minutes() {
+    let home = tempfile::tempdir().expect("temp dir");
+    let verify = home.path().join("verify");
+    std::fs::create_dir_all(&verify).expect("the verify directory is made");
+    write_sparse(&verify.join("a"), 1 << 30);
+    write_sparse(&home.path().join("history.db"), 1 << 29);
+
+    let cache = SizesCache::new();
+    let first = cache
+        .sizes(Instant::now(), home.path())
+        .await
+        .expect("the sizes are read");
+    assert_eq!(first.verify.gib, 1.0, "the verify directory is one GiB");
+    assert_eq!(first.history.gib, 0.5, "the history is half a GiB");
+    assert_eq!(first.measured_minutes, 0);
+
+    // A new GiB appears, but the measurement is younger than the window: it is not walked again.
+    write_sparse(&verify.join("b"), 1 << 30);
+    let second = cache
+        .sizes(Instant::now() + Duration::from_mins(1), home.path())
+        .await
+        .expect("the sizes are reused");
+    assert_eq!(second.verify.gib, 1.0, "the walk is not repeated within the window");
+    assert_eq!(second.measured_minutes, 1);
+
+    // Past the window the walk runs again and keeps the newer measurement.
+    let third = cache
+        .sizes(Instant::now() + SIZES_REMEASURE + Duration::from_mins(1), home.path())
+        .await
+        .expect("the sizes are read again");
+    assert_eq!(third.verify.gib, 2.0, "the walk sees the second GiB");
+    assert_eq!(third.measured_minutes, 0);
+}
+
+/// Every section of the base report unreadable, so a test reads only the install sections.
+fn every_section_unreadable() -> agent_core::hostctl::HostFacts {
+    agent_core::hostctl::HostFacts {
+        load: Err("unreadable".into()),
+        cpu: Err("unreadable".into()),
+        memory: Err("unreadable".into()),
+        disk: Err("unreadable".into()),
+        services: Err("unreadable".into()),
+        top: Err("unreadable".into()),
+    }
+}
+
+/// The install facts of a test that checks only the `test lock` section.
+fn install(test_lock: TestLockFacts) -> agent_core::hostctl::HostInstallFacts {
+    agent_core::hostctl::HostInstallFacts {
+        live: Ok(agent_core::hostctl::LiveFacts {
+            running: Ok("main-abc1234".into()),
+            origin: None,
+        }),
+        test_lock: Ok(test_lock),
+        sizes: Ok(agent_core::hostctl::SizesFacts {
+            verify: agent_core::hostctl::SizeFacts {
+                gib: 0.0,
+                complete: true,
+            },
+            history: agent_core::hostctl::SizeFacts {
+                gib: 0.0,
+                complete: true,
+            },
+            measured_minutes: 0,
+        }),
+    }
+}
+
+/// A helper that prints far more than the cap keeps on its standard output comes back as the cap's
+/// reason, not whole: a surprising writer must not fill the report's memory with its output.
+#[tokio::test]
+async fn a_helper_that_prints_over_the_cap_is_rejected() {
+    // 256 KiB, well over the helper's bound.
+    let script = "dd if=/dev/zero bs=1024 count=256 2>/dev/null | tr '\\0' 'a'";
+    let reason = run_bounded("sh", &["-c", script], 10)
+        .await
+        .expect_err("output past the helper's byte cap must be rejected, not returned whole");
+    assert_eq!(
+        reason, "sh printed more than 65536 bytes",
+        "the reason must name the helper and the cap it passed, not some other failure"
+    );
+}
+
+/// A helper that overflows its standard error while exiting zero is rejected the same way: the cap
+/// covers both streams, so a quiet stdout is not a way past it.
+#[tokio::test]
+async fn a_helper_that_overflows_stderr_is_rejected() {
+    // 256 KiB to stderr, nothing to stdout, exit zero.
+    let script = "dd if=/dev/zero bs=1024 count=256 2>/dev/null | tr '\\0' 'a' 1>&2";
+    let reason = run_bounded("sh", &["-c", script], 10)
+        .await
+        .expect_err("output past the helper's byte cap on stderr must be rejected too");
+    assert_eq!(
+        reason, "sh printed more than 65536 bytes",
+        "the reason must name the helper and the cap it passed, not some other failure"
+    );
+}
+
+/// A helper that runs past its bound is killed with its whole process group: a descendant it started
+/// behind itself is killed with it, not left running past its leader.
+#[tokio::test]
+async fn a_helper_over_its_bound_is_killed_with_its_process_group() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let pidfile = dir.path().join("descendant.pid");
+    // The descendant records its own pid at once and then sleeps far past the leader's bound and far
+    // past the wait below: a kill of the leader alone leaves it running, so its pid is the evidence
+    // this test watches.
+    let script = format!("sleep 120 & printf '%s' \"$!\" > '{}'; sleep 120", pidfile.display());
+    let reason = run_bounded("sh", &["-c", script.as_str()], 1)
+        .await
+        .expect_err("a helper past its bound must come back as its reason");
+    assert_eq!(reason, "sh took more than 1 seconds");
+    let pid = read_pid(&pidfile);
+    // Wait for the descendant to end — gone, or a zombie until its killed parent is reaped — instead
+    // of for a fixed time: one that survived sleeps far past this wait and never ends within it.
+    assert!(
+        wait_until_ended(pid, Duration::from_secs(20)),
+        "the descendant {pid} of a timed-out helper must be killed with its whole group"
+    );
+}
+
+/// The pid a helper wrote to `path`. The helper writes it at once, but the file may lag on a loaded
+/// host, so the read is retried with a bound.
+fn read_pid(path: &Path) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse()
+        {
+            return pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the helper wrote no pid to {}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether `pid` is still running: `/proc/<pid>` exists and its state is neither `Z` (it ended and
+/// waits to be reaped) nor absent.
+fn is_running(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .and_then(|state| state.chars().next())
+            .is_some_and(|state| state != 'Z'),
+        Err(_) => false,
+    }
+}
+
+/// Waits, bounded by `patience`, for `pid` to stop running: the descendant of a killed group ends at
+/// once, while one that survived keeps the whole `sleep` it was given.
+fn wait_until_ended(pid: u32, patience: Duration) -> bool {
+    let deadline = Instant::now() + patience;
+    loop {
+        if !is_running(pid) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
