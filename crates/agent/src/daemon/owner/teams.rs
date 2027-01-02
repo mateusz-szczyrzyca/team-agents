@@ -2393,6 +2393,11 @@ impl Owner {
                 Box::pin(self.stage_agent_wait_expired(*request)).await?;
             }
         }
+        // While a restart waits, no new run starts: the requests stay queued and are not claimed from the bus until the
+        // lease ends.
+        if self.draining(Timestamp::now(&self.parts.clock)?) {
+            return Ok(());
+        }
         for req in open_requests {
             if req.status != DelegationStatus::Queued || returned.contains(&req.id) {
                 continue;
@@ -2629,6 +2634,10 @@ impl Owner {
         let Some(found) = self.parts.state.find_task(&request.from_task) else {
             return Err(PoolDispatchError::RequesterNotFound(request.from_task.clone()));
         };
+        // While a restart waits, the request stays queued: dispatching returns without claiming or starting a run.
+        if self.draining(Timestamp::now(&self.parts.clock)?) {
+            return Ok(());
+        }
         let team = found.team.clone();
         let requester_task = request.from_task.clone();
         let requester_repo = team.repo().clone();
