@@ -969,15 +969,24 @@ async fn the_report_lists_the_top_processes_taken_from_the_fake_procfs() -> Resu
     let failures = Arc::new(AtomicUsize::new(0));
     let procfs = fixture.procfs.clone();
     let mutator = start_mutator(procfs.clone(), Arc::clone(&stop), Arc::clone(&failures));
-    let mut service = start_service_with(
-        &mut fixture,
-        &[
-            ("AGENT_HOSTCTL_PROCFS", procfs.to_string_lossy().into_owned()),
-            ("AGENT_HOSTCTL_SAMPLE_SECONDS", "1".to_owned()),
-        ],
-    )
-    .await?;
-    let (code, report) = run_host_client(&fixture).await?;
+    // The mutator is stopped and joined on every exit path: an early `?` after `start_service_with`
+    // or `run_host_client` would drop the `JoinHandle` and leave the fixture-write failures unseen
+    // (review finding 4). The body runs in one future and its outcome is answered after the cleanup.
+    let outcome = async {
+        let mut service = start_service_with(
+            &mut fixture,
+            &[
+                ("AGENT_HOSTCTL_PROCFS", procfs.to_string_lossy().into_owned()),
+                ("AGENT_HOSTCTL_SAMPLE_SECONDS", "1".to_owned()),
+            ],
+        )
+        .await?;
+        let (code, report) = run_host_client(&fixture).await?;
+        service.start_kill()?;
+        timeout(IO_TIMEOUT, service.wait()).await??;
+        Ok::<_, TestError>((code, report))
+    }
+    .await;
     stop.store(true, Ordering::SeqCst);
     mutator.join().expect("the mutator thread ends and does not panic");
     assert_eq!(
@@ -985,8 +994,7 @@ async fn the_report_lists_the_top_processes_taken_from_the_fake_procfs() -> Resu
         0,
         "the fixture's rewrites were written"
     );
-    service.start_kill()?;
-    timeout(IO_TIMEOUT, service.wait()).await??;
+    let (code, report) = outcome?;
 
     assert_eq!(code, Some(0), "{report}");
     let cpu = report.find("top cpu:");
