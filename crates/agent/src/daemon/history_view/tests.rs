@@ -1290,6 +1290,32 @@ async fn models_and_reminders_over_the_budget_name_days() {
     }
 }
 
+#[tokio::test]
+async fn an_over_budget_table_view_names_no_other_view() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("history.db");
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).expect("the history opens"));
+    for (view, other) in [
+        (HistoryView::Models { days: 7, json: false }, "--reminders"),
+        (HistoryView::Reminders { days: 7 }, "--models"),
+    ] {
+        let request = HistoryViewRequest {
+            view,
+            zone: ViewZone::Utc,
+        };
+
+        let error = super::answer_within(&HistoryWork::shared(), Some(&path), request, 1)
+            .await
+            .expect_err("the table passes the answer budget");
+
+        assert_eq!(error.kind, FailureKind::Invalid, "{error:?}");
+        assert!(
+            error.message.contains("a smaller --days") && !error.message.contains(other),
+            "{error:?}"
+        );
+    }
+}
+
 #[test]
 fn a_cancelled_models_and_reminders_view_is_interrupted() {
     use agent_core::local_time::Zone;
