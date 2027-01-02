@@ -26,7 +26,7 @@ pub(super) enum QueuedRuns {
 /// Whether a round waiting for `waiting` is held by a restart drain: it waits only for work the drain keeps queued. A
 /// worker or a checker that runs is not among them: it is a blocker of its own (`RestartBlocker::PoolWorker` or
 /// `RestartBlocker::Run`).
-fn held_by_drain(waiting: &Waiting) -> bool {
+fn held_by_drain(waiting: Waiting) -> bool {
     matches!(
         waiting,
         Waiting::For(Obligation::QueuedRun | Obligation::Worker | Obligation::Security)
@@ -67,7 +67,7 @@ impl Owner {
         }
         self.collect_serving(&mut facts);
         if queued == QueuedRuns::Held {
-            facts.round_waits.retain(|wait| !held_by_drain(&wait.waiting));
+            facts.round_waits.retain(|wait| !held_by_drain(wait.waiting));
         }
         Reply::RestartCheck {
             blockers: blockers(&facts),
