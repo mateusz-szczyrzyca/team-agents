@@ -899,12 +899,12 @@ where
     F: FnMut(Pass) -> Fut,
     Fut: Future<Output = Result<(String, W), Halt>>,
 {
+    let deadline = service.restart.wait_deadline();
     let mut pass = Pass::First;
     let mut passes = 0_u32;
     loop {
         passes = passes.saturating_add(1);
         let (short, mut watch) = build_pass(pass).await?;
-        let deadline = service.restart.wait_deadline();
         match restart::restart_in_order(RestartMode::Wait, service, Some(&mut watch), deadline).await {
             Ok(restarted) => {
                 let pruned = prune(settings).await;
