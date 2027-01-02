@@ -610,19 +610,20 @@ pub fn host_report(facts: &HostFacts) -> String {
     cut_to_bound(lines.join("\n"))
 }
 
-/// Cuts a text at [`HOST_REPORT_MAX_BYTES`] bytes, on a character boundary, ending with [`CUT_SUFFIX`].
+/// Cuts a text at [`HOST_REPORT_MAX_BYTES`] bytes at the end of the last whole line that fits, with
+/// [`CUT_SUFFIX`] on a line of its own.
 fn cut_to_bound(text: String) -> String {
     if text.len() <= HOST_REPORT_MAX_BYTES {
         return text;
     }
     let budget = HOST_REPORT_MAX_BYTES - CUT_SUFFIX.len();
-    let mut head = String::new();
-    for (index, character) in text.char_indices() {
-        if index + character.len_utf8() > budget {
-            break;
-        }
-        head.push(character);
-    }
+    // The last whole line that fits: the head keeps up to and including the newline that closes it,
+    // so the notice stands on a line of its own. A text with no newline inside the budget is cut to
+    // its one whole section line.
+    let head = match text[..budget].rfind('\n') {
+        Some(cut) => &text[..=cut],
+        None => &text[..0],
+    };
     format!("{head}{CUT_SUFFIX}")
 }
 
