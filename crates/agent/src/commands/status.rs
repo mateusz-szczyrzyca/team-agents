@@ -1066,7 +1066,7 @@ async fn status_json_at(
     let text = match round {
         Some(round) => {
             let detail = round_detail(connection, round).await?;
-            render_round_json(&listing.teams, &detail, drain_until)?
+            render_round_json(&listing.teams, &detail)?
         }
         None => render_json_draining(&listing.teams, drain_until)?,
     };
@@ -1158,18 +1158,15 @@ fn insert_draining(teams: &mut serde_json::Value, until: Timestamp) -> Result<()
     Ok(())
 }
 
-/// The teams as one JSON array and a newline, with the stage results of `detail`'s round added to that round's entry
-/// and `draining_until` on each team while the restart drain is active.
+/// The teams as one JSON array and a newline, with the stage results of `detail`'s round added to that round's entry.
+/// A round is asked for with its target, and a target gets no restart drain: `status_json` shows the drain only on the
+/// untargeted listing.
 ///
 /// # Errors
 /// [`StatusError::Json`] when the teams or stage results cannot be written as JSON.
-fn render_round_json(
-    teams: &[TeamSummary],
-    detail: &RoundDetail,
-    drain_until: Option<Timestamp>,
-) -> Result<String, StatusError> {
+fn render_round_json(teams: &[TeamSummary], detail: &RoundDetail) -> Result<String, StatusError> {
     if detail.stages.is_empty() {
-        return render_json_draining(teams, drain_until);
+        return render_json_draining(teams, None);
     }
     let stages = serde_json::to_value(&detail.stages).map_err(StatusError::Json)?;
     let mut value = serde_json::to_value(teams).map_err(StatusError::Json)?;
@@ -1185,9 +1182,6 @@ fn render_round_json(
                 object.insert("stages".to_owned(), stages.clone());
             }
         }
-    }
-    if let Some(until) = drain_until {
-        insert_draining(&mut value, until)?;
     }
     let mut text = serde_json::to_string(&value).map_err(StatusError::Json)?;
     text.push('\n');
