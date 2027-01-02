@@ -464,7 +464,7 @@ async fn run_bounded(program: &str, args: &[&str], seconds: u64) -> Result<Strin
 /// comes back.
 ///
 /// # Errors
-/// When the lock file exists but cannot be read, or is larger than [`TEST_LOCK_READ_LIMIT`]; the
+/// When the lock file exists but cannot be read, or is larger than the reader's 4 KiB bound; the
 /// reason names no path.
 pub async fn test_lock_facts(path: &Path) -> Result<TestLockFacts, String> {
     let Some(text) = read_test_lock(path).await? else {
